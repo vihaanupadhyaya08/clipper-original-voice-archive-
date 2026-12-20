@@ -1,0 +1,11 @@
+# Archive.org Queue File — paste one Archive.org item link per line.
+# Blank lines and lines starting with # are ignored.
+#
+# Supported formats (examples):
+#   https://archive.org/details/your_public_domain_item_id
+#   https://archive.org/download/your_public_domain_item_id/video.mp4
+#   your_public_domain_item_id
+#
+# On each run, the clipper picks the next unprocessed video 1 by 1
+# (even inside multi-video items) and records progress in state/processed.json.
+# Only add public-domain or authorized videos you have permission to use.
