@@ -61,7 +61,7 @@ class TranscriptSegment(BaseModel):
 
 
 class ClipBeat(BaseModel):
-    role: Literal["hook", "setup", "escalation", "twist", "cliffhanger"]
+    role: Literal["setup", "escalation", "climax", "twist", "resolution", "hook", "cliffhanger"]
     start_sec: float = Field(description="Start timestamp in seconds within the source episode.")
     end_sec: float = Field(description="End timestamp in seconds within the source episode.")
     why_it_works: str = Field(description="Short reason this beat preserves viewer retention.")
@@ -77,13 +77,19 @@ class StoryCutPlan(BaseModel):
     )
     caption: str = Field(description="Short social media caption with 3-5 relevant hashtags.")
     target_duration_sec: float = Field(description="Expected total duration of the stitched clip.")
-    hook_score: float = Field(ge=1.0, le=10.0, description="Scroll-stopping strength of first 2-3s (1-10).")
-    story_score: float = Field(ge=1.0, le=10.0, description="Cohesion of the mini-story arc (1-10).")
-    pacing_score: float = Field(ge=1.0, le=10.0, description="Dialogue tightness & low dead air (1-10).")
-    twist_score: float = Field(ge=1.0, le=10.0, description="Punch of the reveal, irony, or cliffhanger (1-10).")
+    hook_score: float = Field(ge=1.0, le=10.0, description="Opening intrigue strength (1-10).")
+    story_score: float = Field(ge=1.0, le=10.0, description="Completeness of setup, escalation, climax, and resolution (1-10).")
+    coherence_score: float = Field(
+        default=7.0,
+        ge=1.0,
+        le=10.0,
+        description="How clearly a first-time viewer understands everything with zero confusion (1-10).",
+    )
+    pacing_score: float = Field(ge=1.0, le=10.0, description="Natural flow & dialogue tightness without choppy cuts (1-10).")
+    twist_score: float = Field(ge=1.0, le=10.0, description="Impact of the climax, reveal, irony, or ending (1-10).")
     overall_score: float = Field(
         default=0.0,
-        description="Weighted score computed after planning: 0.35*hook + 0.25*story + 0.20*pacing + 0.20*twist.",
+        description="Weighted score: 0.30*story + 0.25*coherence + 0.20*twist + 0.15*hook + 0.10*pacing.",
     )
     rating_reason: str = Field(description="One concise sentence explaining why this cut earned its rating.")
     beats: List[ClipBeat] = Field(
@@ -473,52 +479,81 @@ def build_twilight_zone_prompt(
     min_duration: int,
     max_duration: int,
 ) -> str:
-    return f"""You are a master short-form video editor specializing in classic *The Twilight Zone* style suspense storytelling.
-Inspect this full episode transcript and generate up to {num_candidates} distinct, self-contained,
-high-retention short video story cut(s) made strictly from the episode's own audio and visuals (NO TTS, NO voiceover added).
+    if min_duration > 0 and max_duration > 0:
+        length_rule = f"Keep total runtime roughly between {min_duration} and {max_duration} seconds, never cutting off the ending."
+    else:
+        length_rule = (
+            "There is NO strict time limit. Make each clip as long as it naturally needs "
+            "(whether 60s, 120s, 180s, or longer) so the entire story makes 100% sense from start to finish."
+        )
+
+    return f"""You are a master film & suspense story editor.
+Inspect this full episode transcript and select up to {num_candidates} distinct, **completely self-contained**,
+easy-to-follow story cuts made strictly from the episode's own audio and visuals (NO TTS, NO voiceover added).
 
 Episode: {episode_name}
 Total duration: {duration_sec:.1f} seconds
 
-STORYTELLING RULES:
-1. DO NOT summarize the whole episode plot like a Wikipedia recap.
-2. Build tight, gripping *mini-stories* pulled from the whole episode that hook viewers in the first 2-3 seconds and keep them watching to the end.
-3. Each cut should have **4 to 8 beats** (clips). You MAY pull the `hook` out of order (flash-forward cold open) from later in the episode, then drop into `setup` -> `escalation` -> `twist` or `cliffhanger`.
-4. Align each beat cleanly with natural speech boundaries (start ~0.15s before the line, end ~0.25s after).
-5. Keep total stitched runtime of each cut between **{min_duration} and {max_duration} seconds**.
-6. Every beat MUST satisfy: `0 <= start_sec < end_sec <= {duration_sec:.1f}`.
-7. Make cuts genuinely distinct (different hooks, scenes, or angles — avoid near-duplicates).
-8. Make `hook_banner` ultra-punchy (2-5 words, ALL CAPS vibe).
+CRITICAL COHERENCE & STORYTELLING RULES:
+1. **MAKE COMPLETE SENSE TO A NEW VIEWER.** Someone who has NEVER seen this episode must immediately understand who the characters are, what the problem is, why the tension rises, and why the ending hits hard.
+2. **STRICT CHRONOLOGICAL ORDER ONLY.** Every beat's timestamps MUST move forward in time. Do NOT jump backwards, do NOT pull random flash-forward lines out of order, and do NOT stitch unrelated snippets from distant scenes together.
+3. **FULL STORY ARC REQUIRED:** Every cut MUST contain all four stages:
+   - `setup`: Clear opening context that introduces the premise and stakes.
+   - `escalation`: Continuous dialogue/events showing the tension or mystery building naturally.
+   - `climax`: The peak confrontation, panic, or turning point.
+   - `twist` or `resolution`: The full payoff/ending reaction — never cut off a sentence or reveal early.
+4. **PREFER CONTINUOUS UNBROKEN SCENES (1 to 3 longer beats)** over choppy micro-clips. Leave natural pauses and complete exchanges intact so conversations flow like a real movie scene instead of confusing jump cuts.
+5. **LENGTH:** {length_rule}
+6. Align each beat cleanly with natural speech boundaries (start ~0.4s before the first line, end ~0.8s after the final line/reaction).
+7. Every beat MUST satisfy: `0 <= start_sec < end_sec <= {duration_sec:.1f}`.
+8. Make cuts genuinely distinct (different complete scenes or subplots — if the episode only supports 3 to 6 truly coherent complete stories, return only those rather than forcing weak filler cuts).
+9. Make `hook_banner` ultra-punchy (2-5 words, ALL CAPS vibe) that sets up the premise without spoiling the twist.
 
-HONEST RATING RULES (be critical and spread scores realistically from 1 to 10):
-- `hook_score`: How instantly does the opening 2-3 seconds stop the scroll?
-- `story_score`: How satisfying and clear is the mini-story arc without needing the rest of the episode?
-- `pacing_score`: How tight is the dialogue with zero dead air or awkward cuts?
-- `twist_score`: How memorable is the ending reveal, irony, or cliffhanger?
-- `rating_reason`: One concise sentence explaining why it earned its rating.
+HONEST RATING RULES (score critically from 1 to 10):
+- `story_score`: How complete and satisfying is the setup -> escalation -> climax -> payoff arc?
+- `coherence_score`: Would a first-time viewer follow 100% of what is happening without confusion?
+- `twist_score`: How strong is the climax, reveal, irony, or emotional landing?
+- `hook_score`: How intriguing is the opening setup?
+- `pacing_score`: How smoothly does the scene play without dead stretches or abrupt cuts?
+- `rating_reason`: One concise sentence explaining why this cut works as a complete story.
 
 TRANSCRIPT:
 {transcript_text}
 """
 
 
-def sanitize_beats(beats: List[ClipBeat], max_duration_sec: float) -> List[ClipBeat]:
+def sanitize_beats(beats: List[ClipBeat], max_duration_sec: float, merge_gap_sec: float = 2.0) -> List[ClipBeat]:
     cleaned: List[ClipBeat] = []
     for b in beats:
         s = max(0.0, round(b.start_sec, 2))
         e = min(max_duration_sec, round(b.end_sec, 2))
-        if e - s < 1.2:
+        if e - s < 1.5:
             continue
         cleaned.append(b.model_copy(update={"start_sec": s, "end_sec": e}))
-    return cleaned
+
+    # Enforce strict chronological order so stories never jump backwards
+    cleaned.sort(key=lambda b: (b.start_sec, b.end_sec))
+
+    # Merge overlapping or nearly-adjacent beats into smooth unbroken footage
+    merged: List[ClipBeat] = []
+    for b in cleaned:
+        if merged and b.start_sec <= merged[-1].end_sec + merge_gap_sec:
+            prev = merged[-1]
+            merged[-1] = prev.model_copy(
+                update={"end_sec": max(prev.end_sec, b.end_sec)}
+            )
+        else:
+            merged.append(b)
+    return merged
 
 
 def compute_overall_score(cut: StoryCutPlan) -> float:
     weighted = (
-        0.35 * cut.hook_score
-        + 0.25 * cut.story_score
-        + 0.20 * cut.pacing_score
+        0.30 * cut.story_score
+        + 0.25 * cut.coherence_score
         + 0.20 * cut.twist_score
+        + 0.15 * cut.hook_score
+        + 0.10 * cut.pacing_score
     )
     return round(weighted, 2)
 
@@ -1203,8 +1238,8 @@ def parse_args() -> argparse.Namespace:
         default=10,
         help="Keep & render only the top K highest-rated cuts (default: 10).",
     )
-    parser.add_argument("--min-duration", type=int, default=45)
-    parser.add_argument("--max-duration", type=int, default=75)
+    parser.add_argument("--min-duration", type=int, default=0, help="0 = no minimum limit.")
+    parser.add_argument("--max-duration", type=int, default=0, help="0 = no maximum limit.")
 
     parser.add_argument("--aspect", choices=["1:1", "9:16", "16:9"], default="9:16")
     parser.add_argument("--framing", choices=["blur_square", "focus", "blur", "crop"], default="blur_square")
@@ -1287,8 +1322,8 @@ def main() -> None:
         for rank, cut in enumerate(plan.cuts, start=1):
             rank_lines.append(
                 f"#{rank:02d} | Score: {cut.overall_score:.2f}/10 "
-                f"(Hook {cut.hook_score:.1f} | Story {cut.story_score:.1f} | "
-                f"Pacing {cut.pacing_score:.1f} | Twist {cut.twist_score:.1f})\n"
+                f"(Story {cut.story_score:.1f} | Coherence {cut.coherence_score:.1f} | "
+                f"Twist {cut.twist_score:.1f} | Hook {cut.hook_score:.1f} | Pacing {cut.pacing_score:.1f})\n"
                 f"     Title: {cut.title} ({cut.target_duration_sec:.1f}s)\n"
                 f"     Why:   {cut.rating_reason}\n"
             )
@@ -1321,8 +1356,8 @@ def main() -> None:
 
             out_path.with_suffix(".caption.txt").write_text(
                 f"RANK: #{rank} (Score: {cut.overall_score:.2f}/10)\n"
-                f"SCORES: Hook {cut.hook_score:.1f} | Story {cut.story_score:.1f} | "
-                f"Pacing {cut.pacing_score:.1f} | Twist {cut.twist_score:.1f}\n"
+                f"SCORES: Story {cut.story_score:.1f} | Coherence {cut.coherence_score:.1f} | "
+                f"Twist {cut.twist_score:.1f} | Hook {cut.hook_score:.1f} | Pacing {cut.pacing_score:.1f}\n"
                 f"REASON: {cut.rating_reason}\n"
                 f"SOURCE: {display_title}\n"
                 f"TITLE: {cut.title}\n"
