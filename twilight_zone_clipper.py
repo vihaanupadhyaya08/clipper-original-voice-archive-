@@ -68,12 +68,16 @@ class ClipBeat(BaseModel):
 
 
 class StoryCutPlan(BaseModel):
+    cut_type: Literal["full_summary", "subplot"] = Field(
+        default="subplot",
+        description="Use 'full_summary' for the compulsory complete episode summary cut, and 'subplot' for additional related plot arcs.",
+    )
     title: str = Field(description="Punchy, curiosity-driven title in classic suspense style.")
     hook_banner: str = Field(
         description="2 to 5 word teaser banner shown at the top for the first 3 seconds."
     )
     concept_summary: str = Field(
-        description="1-2 sentence explanation of the mini-story arc (not a full episode recap)."
+        description="1-2 sentence explanation of the story arc covered in this clip."
     )
     caption: str = Field(description="Short social media caption with 3-5 relevant hashtags.")
     target_duration_sec: float = Field(description="Expected total duration of the stitched clip.")
@@ -99,6 +103,10 @@ class StoryCutPlan(BaseModel):
 
 class EpisodeStoryPlan(BaseModel):
     episode_name: str
+    episode_summary: str = Field(
+        default="",
+        description="Complete written summary of the entire episode (setup, escalation, climax, and twist/resolution).",
+    )
     cuts: List[StoryCutPlan]
 
 
@@ -208,6 +216,37 @@ def _download_file(url: str, dest: Path, timeout: int = 180) -> None:
             out.write(chunk)
 
 
+def _resolve_archivewatch_id(url: str) -> Optional[str]:
+    """Resolve an archivewatch.org URL to its underlying archive.org item identifier."""
+    parsed = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(parsed.query)
+    for key in ("id", "item", "identifier", "film"):
+        vals = qs.get(key)
+        if vals and vals[0].strip():
+            return vals[0].strip()
+
+    path_parts = [p for p in parsed.path.split("/") if p]
+    if len(path_parts) >= 2 and path_parts[0].lower() in {
+        "film", "movie", "title", "show", "series", "watch", "details", "item"
+    }:
+        return urllib.parse.unquote(path_parts[1])
+
+    # Best-effort HTML lookup for any embedded archive.org/details/<id> link
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "TwilightZoneClipper/1.0 (+https://github.com)"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        m = re.search(r"archive\.org/(?:details|download|embed)/([^\s\"'/?&#]+)", html)
+        if m:
+            return urllib.parse.unquote(m.group(1))
+    except Exception:
+        pass
+    return None
+
+
 def parse_archive_entry(line: str) -> Tuple[str, Optional[str]]:
     raw = line.strip()
     m_embed = re.match(r"^\[archiveorg\s+([^\s\]]+)", raw, flags=re.IGNORECASE)
@@ -220,6 +259,12 @@ def parse_archive_entry(line: str) -> Tuple[str, Optional[str]]:
 
     if raw.startswith("http://") or raw.startswith("https://"):
         parsed = urllib.parse.urlparse(raw)
+        host = parsed.netloc.lower()
+        if "archivewatch.org" in host:
+            resolved = _resolve_archivewatch_id(raw)
+            if resolved:
+                return resolved, None
+            return "", None
         path_parts = [p for p in parsed.path.split("/") if p]
         if len(path_parts) >= 2 and path_parts[0] in {"details", "download", "embed"}:
             ident = path_parts[1]
@@ -232,7 +277,7 @@ def parse_archive_entry(line: str) -> Tuple[str, Optional[str]]:
     return ident, fname
 
 
-def _list_archive_videos(identifier: str, max_file_mb: int = 800) -> Tuple[str, List[Tuple[str, int]]]:
+def _list_archive_videos(identifier: str, max_file_mb: int = 2000) -> Tuple[str, List[Tuple[str, int]]]:
     meta_url = f"https://archive.org/metadata/{urllib.parse.quote(identifier)}"
     meta = _http_get_json(meta_url)
     item_title = meta.get("metadata", {}).get("title") or identifier
@@ -260,7 +305,7 @@ def fetch_next_from_links_file(
     links_file: Path,
     download_dir: Path,
     state_file: Path,
-    max_file_mb: int = 800,
+    max_file_mb: int = 2000,
 ) -> Tuple[Path, str, str]:
     if not links_file.exists():
         raise FileNotFoundError(f"Links file not found: {links_file}")
@@ -488,8 +533,10 @@ def build_twilight_zone_prompt(
         )
 
     return f"""You are a master film & suspense story editor.
-Inspect this full episode transcript and select up to {num_candidates} distinct, **completely self-contained**,
-easy-to-follow story cuts made strictly from the episode's own audio and visuals (NO TTS, NO voiceover added).
+Inspect this full episode transcript and produce:
+- **1 COMPULSORY FULL-VIDEO SUMMARY CUT (`cut_type: "full_summary"`)**: This is mandatory. Build one cohesive, chronological, self-contained cut that tells the COMPLETE story of the entire episode from setup -> escalation -> climax -> twist/resolution using the episode's own original audio and visuals (NO TTS, NO voiceover). Take as long as needed so a brand-new viewer understands the whole episode completely.
+- **PLUS up to {max(0, num_candidates - 1)} ADDITIONAL RELATED PLOT CUTS (`cut_type: "subplot"`)**: If you find other strong, distinct, self-contained plots, subplots, key confrontations, or twist arcs inside this episode, create separate cuts for them too. Only include strong, coherent plots — never force weak filler cuts.
+- Also write a clear, complete `episode_summary` summarizing the entire episode in plain English.
 
 Episode: {episode_name}
 Total duration: {duration_sec:.1f} seconds
@@ -506,7 +553,7 @@ CRITICAL COHERENCE & STORYTELLING RULES:
 5. **LENGTH:** {length_rule}
 6. Align each beat cleanly with natural speech boundaries (start ~0.4s before the first line, end ~0.8s after the final line/reaction).
 7. Every beat MUST satisfy: `0 <= start_sec < end_sec <= {duration_sec:.1f}`.
-8. Make cuts genuinely distinct (different complete scenes or subplots — if the episode only supports 3 to 6 truly coherent complete stories, return only those rather than forcing weak filler cuts).
+8. Always return EXACTLY ONE `cut_type: "full_summary"` cut covering the whole episode arc, plus genuinely distinct `cut_type: "subplot"` cuts for any other strong related plots in the video.
 9. Make `hook_banner` ultra-punchy (2-5 words, ALL CAPS vibe) that sets up the premise without spoiling the twist.
 
 HONEST RATING RULES (score critically from 1 to 10):
@@ -559,14 +606,36 @@ def compute_overall_score(cut: StoryCutPlan) -> float:
 
 
 def rank_and_select_top_cuts(cuts: List[StoryCutPlan], top_k: int = 10) -> List[StoryCutPlan]:
-    """Compute deterministic weighted score, sort highest-first, and keep top_k."""
+    """Always keep the compulsory full_summary cut at Rank #1, then fill remaining slots with top subplots."""
     scored: List[StoryCutPlan] = []
     for c in cuts:
         if not c.beats:
             continue
         scored.append(c.model_copy(update={"overall_score": compute_overall_score(c)}))
-    scored.sort(key=lambda c: (c.overall_score, c.hook_score, c.twist_score), reverse=True)
-    return scored[:top_k] if top_k > 0 else scored
+    if not scored:
+        return []
+
+    summaries = [c for c in scored if c.cut_type == "full_summary"]
+    subplots = [c for c in scored if c.cut_type != "full_summary"]
+
+    summaries.sort(key=lambda c: (c.overall_score, c.coherence_score, c.target_duration_sec), reverse=True)
+    subplots.sort(key=lambda c: (c.overall_score, c.hook_score, c.twist_score), reverse=True)
+
+    if summaries:
+        primary = summaries[0]
+        extra_summaries = [
+            c.model_copy(update={"cut_type": "subplot"}) for c in summaries[1:]
+        ]
+        remaining = extra_summaries + subplots
+        remaining.sort(key=lambda c: (c.overall_score, c.hook_score, c.twist_score), reverse=True)
+    else:
+        # Fallback: promote the longest complete story cut so a full summary is still compulsory
+        promoted = max(scored, key=lambda c: (c.target_duration_sec, c.coherence_score, c.overall_score))
+        primary = promoted.model_copy(update={"cut_type": "full_summary"})
+        remaining = [c for c in subplots if c is not promoted]
+
+    ordered = [primary] + remaining
+    return ordered[:top_k] if top_k > 0 else ordered
 
 
 def plan_story_cuts(
@@ -1319,9 +1388,12 @@ def main() -> None:
 
         # Write readable rankings leaderboard
         rank_lines = [f"TOP {len(plan.cuts)} CLIPS — {display_title}\n"]
+        if plan.episode_summary.strip():
+            rank_lines.append(f"EPISODE SUMMARY:\n{plan.episode_summary.strip()}\n")
         for rank, cut in enumerate(plan.cuts, start=1):
+            label = "FULL SUMMARY" if cut.cut_type == "full_summary" else "RELATED PLOT"
             rank_lines.append(
-                f"#{rank:02d} | Score: {cut.overall_score:.2f}/10 "
+                f"#{rank:02d} [{label}] | Score: {cut.overall_score:.2f}/10 "
                 f"(Story {cut.story_score:.1f} | Coherence {cut.coherence_score:.1f} | "
                 f"Twist {cut.twist_score:.1f} | Hook {cut.hook_score:.1f} | Pacing {cut.pacing_score:.1f})\n"
                 f"     Title: {cut.title} ({cut.target_duration_sec:.1f}s)\n"
@@ -1354,8 +1426,9 @@ def main() -> None:
                 verbose=args.verbose,
             )
 
+            cut_label = "FULL SUMMARY" if cut.cut_type == "full_summary" else "RELATED PLOT"
             out_path.with_suffix(".caption.txt").write_text(
-                f"RANK: #{rank} (Score: {cut.overall_score:.2f}/10)\n"
+                f"RANK: #{rank} [{cut_label}] (Score: {cut.overall_score:.2f}/10)\n"
                 f"SCORES: Story {cut.story_score:.1f} | Coherence {cut.coherence_score:.1f} | "
                 f"Twist {cut.twist_score:.1f} | Hook {cut.hook_score:.1f} | Pacing {cut.pacing_score:.1f}\n"
                 f"REASON: {cut.rating_reason}\n"
