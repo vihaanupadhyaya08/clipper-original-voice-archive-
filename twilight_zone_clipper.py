@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".flac", ".ogg"}
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_WHISPER = "base"
 DEFAULT_ARCHIVE_QUERY = (
     '(title:"One Step Beyond" OR title:"Science Fiction Theatre" OR '
