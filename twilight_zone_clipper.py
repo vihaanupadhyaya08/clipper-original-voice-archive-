@@ -15,6 +15,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import random
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Literal, Optional, Tuple
@@ -216,6 +218,46 @@ def _download_file(url: str, dest: Path, timeout: int = 180) -> None:
             out.write(chunk)
 
 
+def _decode_archivewatch_list(url: str) -> List[str]:
+    """Decode an archivewatch.org/list/#<deflate-base64url> link into unique archive.org item IDs."""
+    parsed = urllib.parse.urlparse(url)
+    frag = (parsed.fragment or "").strip()
+    if not frag:
+        return []
+    padded = frag + "=" * (-len(frag) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(padded)
+    except Exception:
+        return []
+    payload_bytes = None
+    for wbits in (-15, 15, 31):
+        try:
+            payload_bytes = zlib.decompress(raw, wbits)
+            break
+        except Exception:
+            continue
+    if not payload_bytes:
+        return []
+    try:
+        data = json.loads(payload_bytes.decode("utf-8"))
+    except Exception:
+        return []
+    items = data.get("i") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    ids: List[str] = []
+    seen = set()
+    for entry in items:
+        s = str(entry).strip()
+        if not s:
+            continue
+        ident = s.split("@", 1)[0].strip()
+        if ident and ident not in seen:
+            seen.add(ident)
+            ids.append(ident)
+    return ids
+
+
 def _resolve_archivewatch_id(url: str) -> Optional[str]:
     """Resolve an archivewatch.org URL to its underlying archive.org item identifier."""
     parsed = urllib.parse.urlparse(url)
@@ -280,22 +322,46 @@ def parse_archive_entry(line: str) -> Tuple[str, Optional[str]]:
 def _list_archive_videos(identifier: str, max_file_mb: int = 2000) -> Tuple[str, List[Tuple[str, int]]]:
     meta_url = f"https://archive.org/metadata/{urllib.parse.quote(identifier)}"
     meta = _http_get_json(meta_url)
-    item_title = meta.get("metadata", {}).get("title") or identifier
+    md = meta.get("metadata") or {}
+    item_title = md.get("title") or identifier
     if isinstance(item_title, list):
         item_title = item_title[0]
 
+    mediatype = str(md.get("mediatype") or "").lower()
+    files = meta.get("files") or []
+    print(f"[queue] Metadata for '{identifier}': mediatype='{mediatype or 'none'}', total_files={len(files)}")
+    if not files:
+        if mediatype == "collection":
+            print(f"[queue]   -> '{identifier}' is a collection page (no direct video files in metadata).")
+        else:
+            print(f"[queue]   -> No files found on archive.org for identifier '{identifier}'.")
+
     candidates: List[Tuple[str, int]] = []
-    for f in meta.get("files", []):
+    skipped_small = 0
+    skipped_large = 0
+    video_matches = 0
+    for f in files:
         name = str(f.get("name", ""))
         if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
             continue
+        video_matches += 1
         try:
             size_bytes = int(f.get("size", 0))
         except (TypeError, ValueError):
             size_bytes = 0
-        if size_bytes <= 5 * 1024 * 1024 or size_bytes > max_file_mb * 1024 * 1024:
+        if 0 < size_bytes <= 5 * 1024 * 1024:
+            skipped_small += 1
+            continue
+        if size_bytes > max_file_mb * 1024 * 1024:
+            skipped_large += 1
             continue
         candidates.append((name, size_bytes))
+
+    if video_matches > 0:
+        print(
+            f"[queue]   -> video_files={video_matches}, usable={len(candidates)}, "
+            f"skipped_small={skipped_small}, skipped_over_{max_file_mb}MB={skipped_large}"
+        )
 
     candidates.sort(key=lambda pair: pair[0].lower())
     return str(item_title), candidates
@@ -321,14 +387,28 @@ def fetch_next_from_links_file(
     if not entries:
         raise RuntimeError(f"No Archive.org links found in {links_file}. Add at least one link.")
 
-    for entry in entries:
+    print(f"[queue] Checking {len(entries)} link(s) from {links_file} ({len(processed)} processed in {state_file})...")
+
+    expanded_entries: List[str] = []
+    for raw_entry in entries:
+        if "archivewatch.org" in raw_entry.lower() and "/list/" in raw_entry.lower() and "#" in raw_entry:
+            decoded_ids = _decode_archivewatch_list(raw_entry)
+            print(f"[queue] Decoded archivewatch.org playlist into {len(decoded_ids)} unique archive.org item ID(s).")
+            expanded_entries.extend(decoded_ids)
+        else:
+            expanded_entries.append(raw_entry)
+
+    for entry in expanded_entries:
         identifier, requested_file = parse_archive_entry(entry)
+        print(f"[queue] Entry '{entry}' -> id='{identifier}', file='{requested_file or ''}'")
         if not identifier:
+            print(f"[queue]   -> Could not resolve an archive.org identifier from '{entry}'.")
             continue
 
         if requested_file:
             state_key = f"{identifier}::{requested_file}"
             if state_key in processed:
+                print(f"[queue]   -> Already processed: {state_key}")
                 continue
             dl_url = (
                 f"https://archive.org/download/"
@@ -346,9 +426,11 @@ def fetch_next_from_links_file(
             print(f"[queue] Skipping '{identifier}' (metadata error: {exc})")
             continue
 
+        already_done = 0
         for fname, size_bytes in videos:
             state_key = f"{identifier}::{fname}"
             if state_key in processed:
+                already_done += 1
                 continue
             dl_url = (
                 f"https://archive.org/download/"
@@ -356,11 +438,17 @@ def fetch_next_from_links_file(
             )
             ext = Path(fname).suffix or ".mp4"
             dest = download_dir / f"{slugify(identifier)}_{slugify(Path(fname).stem)}{ext}"
-            print(f"[queue] Downloading '{fname}' ({size_bytes / (1024 * 1024):.1f} MB) from '{item_title}'...")
+            size_label = f"{size_bytes / (1024 * 1024):.1f} MB" if size_bytes > 0 else "unknown size"
+            print(f"[queue] Downloading '{fname}' ({size_label}) from '{item_title}'...")
             _download_file(dl_url, dest)
             return dest.resolve(), state_key, f"{item_title} — {Path(fname).stem}"
 
-    raise RuntimeError(f"All videos listed in {links_file} have already been processed.")
+        if videos and already_done == len(videos):
+            print(f"[queue]   -> All {len(videos)} usable video(s) in '{identifier}' are already in {state_file}.")
+
+    raise RuntimeError(
+        f"No unprocessed videos found in {links_file}. Check the [queue] lines above for the exact reason."
+    )
 
 
 def fetch_next_archive_org_episode(
