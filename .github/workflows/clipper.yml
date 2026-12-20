@@ -26,16 +26,17 @@ on:
           - "1:1"
           - "9:16"
           - "16:9"
-        default: "1:1"
+        default: "9:16"
       framing:
-        description: "Framing mode (focus = tracks main speaker/POV)"
+        description: "Framing mode (blur_square = 1:1 POV foreground inside 9:16 blurred background)"
         required: false
         type: choice
         options:
-          - "focus"
+          - "blur_square"
           - "blur"
+          - "focus"
           - "crop"
-        default: "focus"
+        default: "blur_square"
       synth_drone:
         description: "Generate built-in eerie ambient drone if no music/ track is present"
         required: false
@@ -90,8 +91,8 @@ jobs:
           set -euo pipefail
           NUM_CUTS="${{ inputs.num_cuts || '15' }}"
           TOP_K="${{ inputs.top_k || '10' }}"
-          ASPECT="${{ inputs.aspect || '1:1' }}"
-          FRAMING="${{ inputs.framing || 'focus' }}"
+          ASPECT="${{ inputs.aspect || '9:16' }}"
+          FRAMING="${{ inputs.framing || 'blur_square' }}"
 
           ARGS=(
             --links-file archive_links.txt
