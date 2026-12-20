@@ -631,12 +631,19 @@ def extract_pov_tracked_beat(
         crop_w = src_w
         crop_h = int(round(src_w / target_aspect))
 
-    face_cascade = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    )
-    profile_cascade = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_profileface.xml"
-    )
+    cascade_cls = getattr(cv2, "CascadeClassifier", None)
+    cascades_dir = getattr(getattr(cv2, "data", None), "haarcascades", None)
+    face_cascade = None
+    profile_cascade = None
+    if cascade_cls is not None and cascades_dir:
+        fc = cascade_cls(cascades_dir + "haarcascade_frontalface_default.xml")
+        pc = cascade_cls(cascades_dir + "haarcascade_profileface.xml")
+        if not fc.empty():
+            face_cascade = fc
+        if not pc.empty():
+            profile_cascade = pc
+    else:
+        print("[pov] OpenCV CascadeClassifier unavailable; using motion-centroid tracking.")
 
     cap.set(cv2.CAP_PROP_POS_MSEC, start_sec * 1000.0)
     total_frames = max(1, int(round(dur_sec * fps)))
@@ -693,10 +700,12 @@ def extract_pov_tracked_beat(
                 small = cv2.resize(frame, (small_w, small_h))
                 gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
-                faces = face_cascade.detectMultiScale(
-                    gray, scaleFactor=1.15, minNeighbors=5, minSize=(24, 24)
-                )
-                if len(faces) == 0:
+                faces = ()
+                if face_cascade is not None:
+                    faces = face_cascade.detectMultiScale(
+                        gray, scaleFactor=1.15, minNeighbors=5, minSize=(24, 24)
+                    )
+                if len(faces) == 0 and profile_cascade is not None:
                     faces = profile_cascade.detectMultiScale(
                         gray, scaleFactor=1.15, minNeighbors=5, minSize=(24, 24)
                     )
