@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Twilight Zone Clipper — AI Story-Arc Video Editor (Queue-File & Archive.org, No TTS)
+Twilight Zone Clipper — AI Story-Arc Video Editor (Ranked Top 10, No TTS)
 """
 
 from __future__ import annotations
@@ -64,6 +64,15 @@ class StoryCutPlan(BaseModel):
     )
     caption: str = Field(description="Short social media caption with 3-5 relevant hashtags.")
     target_duration_sec: float = Field(description="Expected total duration of the stitched clip.")
+    hook_score: float = Field(ge=1.0, le=10.0, description="Scroll-stopping strength of first 2-3s (1-10).")
+    story_score: float = Field(ge=1.0, le=10.0, description="Cohesion of the mini-story arc (1-10).")
+    pacing_score: float = Field(ge=1.0, le=10.0, description="Dialogue tightness & low dead air (1-10).")
+    twist_score: float = Field(ge=1.0, le=10.0, description="Punch of the reveal, irony, or cliffhanger (1-10).")
+    overall_score: float = Field(
+        default=0.0,
+        description="Weighted score computed after planning: 0.35*hook + 0.25*story + 0.20*pacing + 0.20*twist.",
+    )
+    rating_reason: str = Field(description="One concise sentence explaining why this cut earned its rating.")
     beats: List[ClipBeat] = Field(
         description="Ordered list of 4 to 8 scene beats forming a complete mini-story."
     )
@@ -202,8 +211,7 @@ def _list_archive_videos(identifier: str, max_file_mb: int = 800) -> Tuple[str, 
     candidates: List[Tuple[str, int]] = []
     for f in meta.get("files", []):
         name = str(f.get("name", ""))
-        ext = Path(name).suffix.lower()
-        if ext not in VIDEO_EXTENSIONS:
+        if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
             continue
         try:
             size_bytes = int(f.get("size", 0))
@@ -428,28 +436,33 @@ def build_twilight_zone_prompt(
     episode_name: str,
     duration_sec: float,
     transcript_text: str,
-    num_cuts: int,
+    num_candidates: int,
     min_duration: int,
     max_duration: int,
 ) -> str:
     return f"""You are a master short-form video editor specializing in classic *The Twilight Zone* style suspense storytelling.
-Your job is to inspect this full episode transcript and craft {num_cuts} completely self-contained,
+Inspect this full episode transcript and generate up to {num_candidates} distinct, self-contained,
 high-retention short video story cut(s) made strictly from the episode's own audio and visuals (NO TTS, NO voiceover added).
 
 Episode: {episode_name}
 Total duration: {duration_sec:.1f} seconds
 
-STORYTELLING RULES (CRITICAL):
-1. DO NOT try to summarize the entire episode plot like a Wikipedia recap.
-2. Instead, build a tight, gripping *mini-story* pulled from the whole episode that hooks viewers in the first 2-3 seconds and keeps them watching until the final frame.
-3. Capture *The Twilight Zone* DNA: eerie atmosphere, ordinary reality cracking open, paranoia/isolation, philosophical dread, uncanny dialogue, or an unforgettable twist/irony.
-4. Use **4 to 8 beats** (clips) per cut. You MAY pull the `hook` out of order (flash-forward cold open) from later in the episode to stop the scroll, then drop into `setup` -> `escalation` -> `twist` or `cliffhanger`.
-5. Each beat must align cleanly with natural speech boundaries (start ~0.15s before the line, end ~0.25s after the line so no words are chopped).
-6. Keep total stitched runtime of each cut between **{min_duration} and {max_duration} seconds**.
-7. Every beat's `start_sec` and `end_sec` MUST satisfy: `0 <= start_sec < end_sec <= {duration_sec:.1f}`.
-8. Prefer scenes with crisp, eerie, memorable dialogue — avoid dead air, long silent shots, or opening/closing theme credits.
-9. Make `hook_banner` ultra-punchy (2-5 words, ALL CAPS vibe, e.g., "HE WASN'T ALONE", "ONE FATAL WISH", "CHECK THE MIRROR").
-10. End on a chilling punchline, ironic realization, or hypnotic cliffhanger.
+STORYTELLING RULES:
+1. DO NOT summarize the whole episode plot like a Wikipedia recap.
+2. Build tight, gripping *mini-stories* pulled from the whole episode that hook viewers in the first 2-3 seconds and keep them watching to the end.
+3. Each cut should have **4 to 8 beats** (clips). You MAY pull the `hook` out of order (flash-forward cold open) from later in the episode, then drop into `setup` -> `escalation` -> `twist` or `cliffhanger`.
+4. Align each beat cleanly with natural speech boundaries (start ~0.15s before the line, end ~0.25s after).
+5. Keep total stitched runtime of each cut between **{min_duration} and {max_duration} seconds**.
+6. Every beat MUST satisfy: `0 <= start_sec < end_sec <= {duration_sec:.1f}`.
+7. Make cuts genuinely distinct (different hooks, scenes, or angles — avoid near-duplicates).
+8. Make `hook_banner` ultra-punchy (2-5 words, ALL CAPS vibe).
+
+HONEST RATING RULES (be critical and spread scores realistically from 1 to 10):
+- `hook_score`: How instantly does the opening 2-3 seconds stop the scroll?
+- `story_score`: How satisfying and clear is the mini-story arc without needing the rest of the episode?
+- `pacing_score`: How tight is the dialogue with zero dead air or awkward cuts?
+- `twist_score`: How memorable is the ending reveal, irony, or cliffhanger?
+- `rating_reason`: One concise sentence explaining why it earned its rating.
 
 TRANSCRIPT:
 {transcript_text}
@@ -467,11 +480,32 @@ def sanitize_beats(beats: List[ClipBeat], max_duration_sec: float) -> List[ClipB
     return cleaned
 
 
+def compute_overall_score(cut: StoryCutPlan) -> float:
+    weighted = (
+        0.35 * cut.hook_score
+        + 0.25 * cut.story_score
+        + 0.20 * cut.pacing_score
+        + 0.20 * cut.twist_score
+    )
+    return round(weighted, 2)
+
+
+def rank_and_select_top_cuts(cuts: List[StoryCutPlan], top_k: int = 10) -> List[StoryCutPlan]:
+    scored: List[StoryCutPlan] = []
+    for c in cuts:
+        if not c.beats:
+            continue
+        scored.append(c.model_copy(update={"overall_score": compute_overall_score(c)}))
+    scored.sort(key=lambda c: (c.overall_score, c.hook_score, c.twist_score), reverse=True)
+    return scored[:top_k] if top_k > 0 else scored
+
+
 def plan_story_cuts(
     episode_name: str,
     duration_sec: float,
     segments: List[TranscriptSegment],
-    num_cuts: int,
+    num_candidates: int,
+    top_k: int,
     min_duration: int,
     max_duration: int,
     model_name: str,
@@ -488,26 +522,38 @@ def plan_story_cuts(
         episode_name=episode_name,
         duration_sec=duration_sec,
         transcript_text=format_transcript_for_llm(segments),
-        num_cuts=num_cuts,
+        num_candidates=num_candidates,
         min_duration=min_duration,
         max_duration=max_duration,
     )
 
-    print(f"[ai] Architecting {num_cuts} story cut(s) via {model_name}...")
+    print(f"[ai] Generating up to {num_candidates} candidate cuts and ranking Top {top_k} via {model_name}...")
     response = client.models.generate_content(
         model=model_name,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=EpisodeStoryPlan,
-            temperature=0.65,
+            temperature=0.7,
         ),
     )
 
     plan = EpisodeStoryPlan.model_validate_json(response.text)
+    cleaned_cuts: List[StoryCutPlan] = []
     for cut in plan.cuts:
-        cut.beats = sanitize_beats(cut.beats, duration_sec)
-        cut.target_duration_sec = round(sum(b.end_sec - b.start_sec for b in cut.beats), 2)
+        beats = sanitize_beats(cut.beats, duration_sec)
+        if not beats:
+            continue
+        cleaned_cuts.append(
+            cut.model_copy(
+                update={
+                    "beats": beats,
+                    "target_duration_sec": round(sum(b.end_sec - b.start_sec for b in beats), 2),
+                }
+            )
+        )
+
+    plan.cuts = rank_and_select_top_cuts(cleaned_cuts, top_k=top_k)
     return plan
 
 
@@ -841,9 +887,6 @@ def render_story_cut(
     vignette: bool = True,
     verbose: bool = False,
 ) -> None:
-    if not cut.beats:
-        raise ValueError(f"Story cut '{cut.title}' has no valid beats.")
-
     width, height = get_dimensions(aspect)
 
     with tempfile.TemporaryDirectory(prefix="tz_clipper_") as tmp:
@@ -858,7 +901,6 @@ def render_story_cut(
 
             used_focus = False
             if framing == "focus":
-                print(f"[pov] Tracking main point of view for beat {idx + 1}/{len(cut.beats)} ({beat.role})...")
                 used_focus = extract_pov_tracked_beat(
                     video_path=video_path,
                     start_sec=beat.start_sec,
@@ -1010,7 +1052,7 @@ def render_story_cut(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Twilight Zone Clipper — Archive.org queue-file 1:1 POV-tracked clips (no TTS)."
+        description="Twilight Zone Clipper — Ranked Top-10 1:1 POV-tracked clips (no TTS)."
     )
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--links-file", type=Path, help="Path to archive_links.txt queue file.")
@@ -1024,7 +1066,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--download-dir", type=Path, default=Path("downloads"))
     parser.add_argument("--output-dir", type=Path, default=Path("clips_output"))
     parser.add_argument("--cache-dir", type=Path, default=Path(".tz_cache"))
-    parser.add_argument("--num-cuts", type=int, default=1)
+    parser.add_argument("--num-cuts", type=int, default=15)
+    parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--min-duration", type=int, default=45)
     parser.add_argument("--max-duration", type=int, default=75)
 
@@ -1094,7 +1137,8 @@ def main() -> None:
             episode_name=display_title,
             duration_sec=duration,
             segments=segments,
-            num_cuts=args.num_cuts,
+            num_candidates=args.num_cuts,
+            top_k=args.top_k,
             min_duration=args.min_duration,
             max_duration=args.max_duration,
             model_name=args.model,
@@ -1103,13 +1147,25 @@ def main() -> None:
         plan_file = args.output_dir / f"{ep_path.stem}.story_plan.json"
         plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
 
-        for idx, cut in enumerate(plan.cuts, start=1):
-            print(f"\n--- Cut {idx}: {cut.title} ({cut.target_duration_sec:.1f}s) ---")
+        rank_lines = [f"TOP {len(plan.cuts)} CLIPS — {display_title}\n"]
+        for rank, cut in enumerate(plan.cuts, start=1):
+            rank_lines.append(
+                f"#{rank:02d} | Score: {cut.overall_score:.2f}/10 "
+                f"(Hook {cut.hook_score:.1f} | Story {cut.story_score:.1f} | "
+                f"Pacing {cut.pacing_score:.1f} | Twist {cut.twist_score:.1f})\n"
+                f"     Title: {cut.title} ({cut.target_duration_sec:.1f}s)\n"
+                f"     Why:   {cut.rating_reason}\n"
+            )
+        rankings_file = args.output_dir / f"{ep_path.stem}.rankings.txt"
+        rankings_file.write_text("\n".join(rank_lines), encoding="utf-8")
+        print("\n" + "\n".join(rank_lines))
+
+        for rank, cut in enumerate(plan.cuts, start=1):
             if args.plan_only:
                 continue
 
             music_track = pick_music_track(args.music, args.music_dir)
-            out_name = f"{ep_path.stem}_cut{idx}_{slugify(cut.title)}.mp4"
+            out_name = f"rank{rank:02d}_score{cut.overall_score:.1f}_{slugify(cut.title)}.mp4"
             out_path = args.output_dir / out_name
 
             render_story_cut(
@@ -1128,6 +1184,10 @@ def main() -> None:
             )
 
             out_path.with_suffix(".caption.txt").write_text(
+                f"RANK: #{rank} (Score: {cut.overall_score:.2f}/10)\n"
+                f"SCORES: Hook {cut.hook_score:.1f} | Story {cut.story_score:.1f} | "
+                f"Pacing {cut.pacing_score:.1f} | Twist {cut.twist_score:.1f}\n"
+                f"REASON: {cut.rating_reason}\n"
                 f"SOURCE: {display_title}\n"
                 f"TITLE: {cut.title}\n"
                 f"HOOK BANNER: {cut.hook_banner}\n"
