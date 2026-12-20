@@ -1,0 +1,121 @@
+name: Archive Queue Clipper (1-by-1)
+
+on:
+  # Runs automatically every day at 12:00 UTC — takes the next unprocessed video from archive_links.txt.
+  schedule:
+    - cron: "0 12 * * *"
+
+  # Also lets you run manually from the GitHub Actions tab.
+  workflow_dispatch:
+    inputs:
+      num_cuts:
+        description: "Number of story clips to generate from the video"
+        required: false
+        type: string
+        default: "1"
+      aspect:
+        description: "Output aspect ratio"
+        required: false
+        type: choice
+        options:
+          - "1:1"
+          - "9:16"
+          - "16:9"
+        default: "1:1"
+      framing:
+        description: "Framing mode (focus = tracks main speaker/POV)"
+        required: false
+        type: choice
+        options:
+          - "focus"
+          - "blur"
+          - "crop"
+        default: "focus"
+      synth_drone:
+        description: "Generate built-in eerie ambient drone if no music/ track is present"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  clip-next:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libgl1
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Cache Whisper transcripts
+        uses: actions/cache@v4
+        with:
+          path: .tz_cache
+          key: tz-whisper-cache-${{ github.run_id }}
+          restore-keys: |
+            tz-whisper-cache-
+
+      - name: Process next video from archive_links.txt
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          NUM_CUTS="${{ inputs.num_cuts || '1' }}"
+          ASPECT="${{ inputs.aspect || '1:1' }}"
+          FRAMING="${{ inputs.framing || 'focus' }}"
+
+          ARGS=(
+            --links-file archive_links.txt
+            --state-file state/processed.json
+            --output-dir clips_output
+            --cache-dir .tz_cache
+            --num-cuts "$NUM_CUTS"
+            --aspect "$ASPECT"
+            --framing "$FRAMING"
+          )
+
+          if [ -d "music" ] && ls music/*.mp3 music/*.wav music/*.m4a >/dev/null 2>&1; then
+            ARGS+=(--music-dir music)
+          elif [ "${{ inputs.synth_drone || 'true' }}" = "true" ]; then
+            ARGS+=(--synth-drone)
+          fi
+
+          python twilight_zone_clipper.py "${ARGS[@]}"
+
+      - name: Save processed queue state
+        run: |
+          set -euo pipefail
+          if [ -f state/processed.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state/processed.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: mark next archive video as processed"
+              git push
+            fi
+          fi
+
+      - name: Upload generated clips & plans
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-clip-${{ github.run_number }}
+          path: clips_output/
+          retention-days: 14
