@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
 Twilight Zone Clipper — AI Story-Arc Video Editor (Ranked Top 10, No TTS)
+
+Features:
+- Queue-file mode (--links-file archive_links.txt): processes videos 1 by 1 from
+  Archive.org links/IDs/multi-video pages and tracks progress in state/processed.json.
+- Rates every candidate cut on hook strength, story arc, pacing, and twist/ending.
+- Sorts by weighted overall score and keeps/renders only the Top N (--top-k, default 10)
+  if more than N candidates are generated.
+- Outputs rank-prefixed 1:1 (1080x1080) POV-tracked MP4s + sidecar captions + rankings report.
+- Strictly NO TTS — uses original episode audio, noir ASS subtitles, and ducked music.
 """
 
 from __future__ import annotations
@@ -32,6 +41,10 @@ DEFAULT_ARCHIVE_QUERY = (
     'subject:"horror anthology") AND year:[1950 TO 1965]'
 )
 
+
+# ---------------------------------------------------------------------------
+# Data Models
+# ---------------------------------------------------------------------------
 
 class WordTiming(BaseModel):
     word: str
@@ -91,6 +104,10 @@ class OutputSegmentMap:
     role: str
 
 
+# ---------------------------------------------------------------------------
+# State Tracking (prevents repeating videos)
+# ---------------------------------------------------------------------------
+
 def load_processed_ids(state_file: Path) -> List[str]:
     if not state_file.exists():
         return []
@@ -108,6 +125,10 @@ def save_processed_id(state_file: Path, item_id: str) -> None:
         items.append(item_id)
     state_file.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
 
+
+# ---------------------------------------------------------------------------
+# FFmpeg / FFprobe Helpers
+# ---------------------------------------------------------------------------
 
 def require_binary(name: str) -> None:
     try:
@@ -154,6 +175,10 @@ def get_dimensions(aspect: str) -> Tuple[int, int]:
         return 1080, 1920
     return 1920, 1080
 
+
+# ---------------------------------------------------------------------------
+# Archive.org Helpers & Queue-File Parser
+# ---------------------------------------------------------------------------
 
 def _http_get_json(url: str, timeout: int = 30) -> dict:
     req = urllib.request.Request(
@@ -375,6 +400,10 @@ def pick_music_track(music_file: Optional[Path], music_dir: Optional[Path]) -> O
     return None
 
 
+# ---------------------------------------------------------------------------
+# Word-Level Transcription (faster-whisper + JSON cache)
+# ---------------------------------------------------------------------------
+
 def transcribe_episode(
     video_path: Path,
     cache_dir: Path,
@@ -427,6 +456,10 @@ def transcribe_episode(
     )
     return segments
 
+
+# ---------------------------------------------------------------------------
+# Gemini AI — Story Arc Planning, Rating & Top-K Ranking
+# ---------------------------------------------------------------------------
 
 def format_transcript_for_llm(segments: List[TranscriptSegment]) -> str:
     return "\n".join(f"[{s.start:07.2f}s -> {s.end:07.2f}s] {s.text}" for s in segments)
@@ -491,6 +524,7 @@ def compute_overall_score(cut: StoryCutPlan) -> float:
 
 
 def rank_and_select_top_cuts(cuts: List[StoryCutPlan], top_k: int = 10) -> List[StoryCutPlan]:
+    """Compute deterministic weighted score, sort highest-first, and keep top_k."""
     scored: List[StoryCutPlan] = []
     for c in cuts:
         if not c.beats:
@@ -556,6 +590,10 @@ def plan_story_cuts(
     plan.cuts = rank_and_select_top_cuts(cleaned_cuts, top_k=top_k)
     return plan
 
+
+# ---------------------------------------------------------------------------
+# Smart POV Focus Cropping (OpenCV Face + Motion Tracking)
+# ---------------------------------------------------------------------------
 
 def extract_pov_tracked_beat(
     video_path: Path,
@@ -712,6 +750,10 @@ def extract_pov_tracked_beat(
     return True
 
 
+# ---------------------------------------------------------------------------
+# Catchy ASS Subtitle Generator
+# ---------------------------------------------------------------------------
+
 def format_ass_time(seconds: float) -> str:
     seconds = max(0.0, seconds)
     hrs = int(seconds // 3600)
@@ -792,7 +834,7 @@ def generate_ass_subtitles(
     if aspect == "1:1":
         sub_size, hook_size, margin_v, hook_margin_v = 68, 56, 110, 62
     elif aspect == "9:16":
-        sub_size, hook_size, margin_v, hook_margin_v = 78, 64, 360, 240
+        sub_size, hook_size, margin_v, hook_margin_v = 76, 60, 220, 175
     else:
         sub_size, hook_size, margin_v, hook_margin_v = 58, 52, 90, 55
 
@@ -846,6 +888,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# ---------------------------------------------------------------------------
+# Music & Rendering
+# ---------------------------------------------------------------------------
+
 def render_synth_drone(drone_path: Path, duration_sec: float, verbose: bool = False) -> None:
     dur = max(5.0, duration_sec + 2.0)
     filter_expr = (
@@ -878,8 +924,8 @@ def render_story_cut(
     segments: List[TranscriptSegment],
     cut: StoryCutPlan,
     output_path: Path,
-    aspect: str = "1:1",
-    framing: str = "focus",
+    aspect: str = "9:16",
+    framing: str = "blur_square",
     music_path: Optional[Path] = None,
     music_volume: float = 0.24,
     synth_drone: bool = False,
@@ -900,7 +946,73 @@ def render_story_cut(
             part_path = tmp_dir / f"beat_{idx:02d}.mp4"
 
             used_focus = False
-            if framing == "focus":
+            if framing == "blur_square":
+                sq_size = min(width, height)
+                fg_path = tmp_dir / f"beat_{idx:02d}_fg1x1.mp4"
+                fg_ok = extract_pov_tracked_beat(
+                    video_path=video_path,
+                    start_sec=beat.start_sec,
+                    dur_sec=dur,
+                    part_path=fg_path,
+                    out_w=sq_size,
+                    out_h=sq_size,
+                    enhance_bw=enhance_bw,
+                    vignette=vignette,
+                    verbose=verbose,
+                )
+                if not fg_ok:
+                    fg_vf = (
+                        f"scale={sq_size}:{sq_size}:force_original_aspect_ratio=increase,"
+                        f"crop={sq_size}:{sq_size}"
+                    )
+                    if enhance_bw:
+                        fg_vf += ",hue=s=0,eq=contrast=1.12:brightness=0.01"
+                    if vignette:
+                        fg_vf += ",vignette=PI/4.5"
+                    fg_vf += ",setsar=1,fps=30,format=yuv420p"
+                    run_ffmpeg(
+                        [
+                            "ffmpeg", "-y",
+                            "-ss", f"{beat.start_sec:.3f}", "-t", f"{dur:.3f}",
+                            "-i", str(video_path),
+                            "-vf", fg_vf,
+                            "-af", (
+                                f"highpass=f=85,"
+                                f"afade=t=in:st=0:d=0.08,"
+                                f"afade=t=out:st={max(0.05, dur - 0.12):.3f}:d=0.12"
+                            ),
+                            "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+                            str(fg_path),
+                        ],
+                        verbose=verbose,
+                    )
+
+                bg_vf = (
+                    f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                    f"crop={width}:{height},boxblur=28:5,"
+                    f"eq=brightness=-0.22:contrast=1.08"
+                )
+                if enhance_bw:
+                    bg_vf += ",hue=s=0"
+                bg_vf += "[bg];[1:v]scale={sq}:{sq}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,format=yuv420p[vout]".format(sq=sq_size)
+                run_ffmpeg(
+                    [
+                        "ffmpeg", "-y",
+                        "-ss", f"{beat.start_sec:.3f}", "-t", f"{dur:.3f}",
+                        "-i", str(video_path),
+                        "-i", str(fg_path),
+                        "-filter_complex", bg_vf,
+                        "-map", "[vout]", "-map", "1:a:0",
+                        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+                        "-shortest",
+                        str(part_path),
+                    ],
+                    verbose=verbose,
+                )
+                used_focus = True
+            elif framing == "focus":
                 used_focus = extract_pov_tracked_beat(
                     video_path=video_path,
                     start_sec=beat.start_sec,
@@ -1050,6 +1162,10 @@ def render_story_cut(
         run_ffmpeg(cmd, verbose=verbose)
 
 
+# ---------------------------------------------------------------------------
+# CLI Entry Point
+# ---------------------------------------------------------------------------
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Twilight Zone Clipper — Ranked Top-10 1:1 POV-tracked clips (no TTS)."
@@ -1066,13 +1182,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--download-dir", type=Path, default=Path("downloads"))
     parser.add_argument("--output-dir", type=Path, default=Path("clips_output"))
     parser.add_argument("--cache-dir", type=Path, default=Path(".tz_cache"))
-    parser.add_argument("--num-cuts", type=int, default=15)
-    parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument(
+        "--num-cuts",
+        type=int,
+        default=15,
+        help="How many candidate story cuts to generate and rate before selecting the top K.",
+    )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=10,
+        help="Keep & render only the top K highest-rated cuts (default: 10).",
+    )
     parser.add_argument("--min-duration", type=int, default=45)
     parser.add_argument("--max-duration", type=int, default=75)
 
-    parser.add_argument("--aspect", choices=["1:1", "9:16", "16:9"], default="1:1")
-    parser.add_argument("--framing", choices=["focus", "blur", "crop"], default="focus")
+    parser.add_argument("--aspect", choices=["1:1", "9:16", "16:9"], default="9:16")
+    parser.add_argument("--framing", choices=["blur_square", "focus", "blur", "crop"], default="blur_square")
     parser.add_argument("--no-bw", action="store_true")
     parser.add_argument("--no-vignette", action="store_true")
 
@@ -1147,6 +1273,7 @@ def main() -> None:
         plan_file = args.output_dir / f"{ep_path.stem}.story_plan.json"
         plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
 
+        # Write readable rankings leaderboard
         rank_lines = [f"TOP {len(plan.cuts)} CLIPS — {display_title}\n"]
         for rank, cut in enumerate(plan.cuts, start=1):
             rank_lines.append(
