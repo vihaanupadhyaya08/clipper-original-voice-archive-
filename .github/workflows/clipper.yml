@@ -1,4 +1,4 @@
-name: Archive Queue Clipper (1-by-1)
+name: Archive Queue Clipper (Top 10 Ranked)
 
 on:
   # Runs automatically every day at 12:00 UTC — takes the next unprocessed video from archive_links.txt.
@@ -9,10 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       num_cuts:
-        description: "Number of story clips to generate from the video"
+        description: "Candidate cuts to generate & rate before ranking"
         required: false
         type: string
-        default: "1"
+        default: "15"
+      top_k:
+        description: "Keep & render only the top K highest-rated cuts"
+        required: false
+        type: string
+        default: "10"
       aspect:
         description: "Output aspect ratio"
         required: false
@@ -43,7 +48,7 @@ permissions:
 jobs:
   clip-next:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -73,12 +78,13 @@ jobs:
           restore-keys: |
             tz-whisper-cache-
 
-      - name: Process next video from archive_links.txt
+      - name: Process & rank Top 10 clips from next archive_links.txt video
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
-          NUM_CUTS="${{ inputs.num_cuts || '1' }}"
+          NUM_CUTS="${{ inputs.num_cuts || '15' }}"
+          TOP_K="${{ inputs.top_k || '10' }}"
           ASPECT="${{ inputs.aspect || '1:1' }}"
           FRAMING="${{ inputs.framing || 'focus' }}"
 
@@ -88,6 +94,7 @@ jobs:
             --output-dir clips_output
             --cache-dir .tz_cache
             --num-cuts "$NUM_CUTS"
+            --top-k "$TOP_K"
             --aspect "$ASPECT"
             --framing "$FRAMING"
           )
@@ -113,9 +120,9 @@ jobs:
             fi
           fi
 
-      - name: Upload generated clips & plans
+      - name: Upload Top 10 ranked clips & leaderboard
         uses: actions/upload-artifact@v4
         with:
-          name: archive-clip-${{ github.run_number }}
+          name: archive-top10-clips-${{ github.run_number }}
           path: clips_output/
           retention-days: 14
