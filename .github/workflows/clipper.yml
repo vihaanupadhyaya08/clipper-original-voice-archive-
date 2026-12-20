@@ -116,9 +116,9 @@ jobs:
       - name: Auto-upload & schedule clips on YouTube (1/day at 3:00 PM IST)
         if: ${{ inputs.upload_youtube != false }}
         env:
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
-          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: |
           python youtube_uploader.py \
             --clips-dir clips_output \
@@ -139,8 +139,3 @@ jobs:
           fi
 
       - name: Upload Top 10 ranked clips & leaderboard as backup artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: archive-top10-clips-${{ github.run_number }}
-          path: clips_output/
-          retention-days: 14
