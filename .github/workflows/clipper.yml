@@ -1,11 +1,11 @@
-name: Archive Queue Clipper (Top 10 Ranked)
+name: Archive Queue Clipper (Top 10 + Auto YouTube 3PM IST)
 
 on:
-  # Runs automatically every day at 12:00 UTC — takes the next unprocessed video from archive_links.txt.
+  # Runs automatically every day at 3:00 PM IST (09:30 UTC).
   schedule:
-    - cron: "0 12 * * *"
+    - cron: "30 9 * * *"
 
-  # Also lets you run manually from the GitHub Actions tab.
+  # Also lets you run manually anytime from the GitHub Actions tab.
   workflow_dispatch:
     inputs:
       num_cuts:
@@ -41,12 +41,17 @@ on:
         required: false
         type: boolean
         default: true
+      upload_youtube:
+        description: "Auto-upload & schedule 1 clip per day at 3:00 PM IST on YouTube"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 jobs:
-  clip-next:
+  clip-and-schedule:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -107,20 +112,32 @@ jobs:
 
           python twilight_zone_clipper.py "${ARGS[@]}"
 
-      - name: Save processed queue state
+      - name: Auto-upload & schedule clips on YouTube (1/day at 3:00 PM IST)
+        if: ${{ inputs.upload_youtube != false }}
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python youtube_uploader.py \
+            --clips-dir clips_output \
+            --schedule-state state/youtube_schedule.json \
+            --hour-ist 15 \
+            --minute-ist 0
+
+      - name: Save queue & YouTube schedule state
         run: |
           set -euo pipefail
-          if [ -f state/processed.json ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add state/processed.json
-            if ! git diff --cached --quiet; then
-              git commit -m "chore: mark next archive video as processed"
-              git push
-            fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          [ -f state/processed.json ] && git add state/processed.json
+          [ -f state/youtube_schedule.json ] && git add state/youtube_schedule.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update processed episodes and YouTube schedule"
+            git push
           fi
 
-      - name: Upload Top 10 ranked clips & leaderboard
+      - name: Upload Top 10 ranked clips & leaderboard as backup artifact
         uses: actions/upload-artifact@v4
         with:
           name: archive-top10-clips-${{ github.run_number }}
