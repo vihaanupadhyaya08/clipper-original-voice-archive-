@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
 YouTube Auto-Uploader & Daily Scheduler (3:00 PM IST / 09:30 UTC)
+
+Reads every ranked MP4 in --clips-dir (sorted by filename: rank01_, rank02_, ...),
+parses its matching .caption.txt for title/description/hashtags, uploads it via
+the YouTube Data API v3, and schedules each video for 3:00 PM IST on consecutive days.
+
+Tracks the last scheduled date in state/youtube_schedule.json so future runs
+never double-book the same day.
+
+Required Environment Variables (add as GitHub Actions Secrets):
+    YOUTUBE_CLIENT_ID
+    YOUTUBE_CLIENT_SECRET
+    YOUTUBE_REFRESH_TOKEN
 """
 
 from __future__ import annotations
@@ -61,6 +73,7 @@ def parse_caption_file(caption_path: Path, fallback_stem: str) -> Tuple[str, str
     if m_title:
         title = m_title.group(1).strip()
 
+    # Use the social caption section (after blank line) as the YouTube description
     if "\n\n" in raw:
         description = raw.split("\n\n", 1)[1].strip()
     else:
@@ -111,6 +124,7 @@ def next_daily_slot_utc(
     now_ist = datetime.now(IST)
     today_slot_ist = now_ist.replace(hour=hour_ist, minute=minute_ist, second=0, microsecond=0)
 
+    # Start at least 15 minutes in the future so YouTube accepts publishAt
     if today_slot_ist <= now_ist + timedelta(minutes=15):
         candidate_ist = today_slot_ist + timedelta(days=1)
     else:
@@ -132,7 +146,7 @@ def upload_scheduled_video(
     title: str,
     description: str,
     publish_at_utc: datetime,
-    category_id: str = "24",
+    category_id: str = "24",  # Entertainment
 ) -> str:
     body = {
         "snippet": {
@@ -161,9 +175,9 @@ def main() -> None:
     )
     parser.add_argument("--clips-dir", type=Path, default=Path("clips_output"))
     parser.add_argument("--schedule-state", type=Path, default=Path("state/youtube_schedule.json"))
-    parser.add_argument("--hour-ist", type=int, default=15)
-    parser.add_argument("--minute-ist", type=int, default=0)
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--hour-ist", type=int, default=15, help="Hour in IST (default: 15 = 3 PM)")
+    parser.add_argument("--minute-ist", type=int, default=0, help="Minute in IST (default: 0)")
+    parser.add_argument("--dry-run", action="store_true", help="Print schedule without uploading.")
     args = parser.parse_args()
 
     videos = sorted(args.clips_dir.glob("*.mp4"))
@@ -182,4 +196,15 @@ def main() -> None:
 
         if args.dry_run:
             print(f"[dry-run] Would upload '{vid.name}' -> '{title}' | Schedule: {slot_ist_str}")
-            last_dt = slot
+            last_dt = slot_utc
+            continue
+
+        print(f"[youtube] Uploading '{vid.name}' -> '{title}' | Scheduled: {slot_ist_str}")
+        video_id = upload_scheduled_video(youtube, vid, title, description, slot_utc)
+        print(f"[youtube] Uploaded! Video ID: {video_id}")
+        save_last_scheduled(args.schedule_state, slot_utc, video_id)
+        last_dt = slot_utc
+
+
+if __name__ == "__main__":
+    main()
