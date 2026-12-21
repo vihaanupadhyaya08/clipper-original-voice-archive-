@@ -714,12 +714,14 @@ def build_twilight_zone_prompt(
     min_duration: int,
     max_duration: int,
 ) -> str:
-    if min_duration > 0 and max_duration > 0:
-        length_rule = f"For subplot cuts, keep runtime roughly between {min_duration} and {max_duration} seconds, never cutting off the ending."
+    cap_sec = max_duration if max_duration > 0 else 98
+    if min_duration > 0:
+        length_rule = f"EVERY cut (including `full_summary`) MUST be between {min_duration} and {cap_sec} seconds total (STRICTLY under 99 seconds), never cutting off the ending."
     else:
         length_rule = (
-            "There is NO strict time limit for ANY cut — and especially NO limit on the `full_summary` recap. "
-            "Let the `full_summary` run 3, 5, 8, or more minutes if needed so the ENTIRE episode from beginning to end makes 100% sense."
+            f"EVERY cut (including `full_summary` recap AND every `subplot`) MUST be STRICTLY under 99 seconds total "
+            f"(target 75 to {cap_sec} seconds for `full_summary`, and 35 to {cap_sec} seconds for subplots). "
+            f"Sum of `(end_sec - start_sec)` across all beats MUST NOT exceed {cap_sec} seconds."
         )
 
     early_end = round(duration_sec * 0.25, 1)
@@ -732,11 +734,11 @@ Inspect this ENTIRE episode transcript (from 0.0s to {duration_sec:.1f}s) and pr
 
 1. **EXACTLY 1 COMPULSORY FULL-EPISODE RECAP (`cut_type: "full_summary"`)**:
    - This is the MOST important video and MUST cover the **WHOLE episode from start to finish** — NOT just one single scene or inside story!
-   - You MUST stitch **5 to 12 chronological beats** spanning the FULL timeline of the episode:
+   - You MUST stitch **4 to 8 tight chronological beats** spanning the FULL timeline of the episode (total runtime strictly under 99 seconds):
      * **Act 1 / Beginning (`0.0s` to `{early_end}s`):** Introduce the main character(s), setting, and central premise/problem.
      * **Act 2 / Escalation (`{mid_start}s` to `{mid_end}s`):** Include all key turning points and rising tension so the plot progression makes total sense.
      * **Act 3 / Climax & Final Twist/Ending (`{late_start}s` to `{duration_sec:.1f}s`):** Include the full climax, reveal, and closing resolution/reaction — do NOT stop halfway through the episode.
-   - Use ONLY original episode dialogue and visuals (NO TTS, NO voiceover). There is **NO time limit** on `full_summary`; include as much footage as needed so someone who has NEVER watched the episode understands the entire story from opening to final twist.
+   - Use ONLY original episode dialogue and visuals (NO TTS, NO voiceover). Keep `full_summary` **STRICTLY under 99 seconds** (aim for 75–96s total across tight, high-impact chronological beats covering the opening, middle turning points, and final twist/ending).
 
 2. **PLUS up to {max(0, num_candidates - 1)} ATTENTION-GRABBING STANDALONE SCENES / RELATED PLOTS (`cut_type: "subplot"`)**:
    - Pick the most gripping, suspenseful, funny, eerie, shocking, or emotionally intense standalone scenes and subplots inside the episode that catch a viewer's attention immediately.
@@ -769,6 +771,7 @@ TRANSCRIPT:
 {transcript_text}
 """
 
+
 def sanitize_beats(beats: List[ClipBeat], max_duration_sec: float, merge_gap_sec: float = 2.0) -> List[ClipBeat]:
     cleaned: List[ClipBeat] = []
     for b in beats:
@@ -794,6 +797,48 @@ def sanitize_beats(beats: List[ClipBeat], max_duration_sec: float, merge_gap_sec
     return merged
 
 
+def enforce_max_duration(beats: List[ClipBeat], max_total_sec: float = 98.0) -> List[ClipBeat]:
+    """Proportionally trim beats so the stitched clip is strictly under max_total_sec."""
+    if max_total_sec <= 0 or not beats:
+        return beats
+    total = sum(b.end_sec - b.start_sec for b in beats)
+    if total <= max_total_sec:
+        return beats
+
+    scale = max_total_sec / total
+    min_beat_sec = min(2.0, max_total_sec / len(beats))
+    trimmed: List[ClipBeat] = []
+    for i, b in enumerate(beats):
+        dur = b.end_sec - b.start_sec
+        new_dur = max(min_beat_sec, round(dur * scale, 2))
+        if i == len(beats) - 1:
+            # Preserve the ending/twist tail for the final beat
+            new_start = round(b.end_sec - new_dur, 2)
+            new_end = round(b.end_sec, 2)
+        else:
+            new_start = round(b.start_sec, 2)
+            new_end = round(b.start_sec + new_dur, 2)
+        trimmed.append(b.model_copy(update={"start_sec": new_start, "end_sec": new_end}))
+
+    # Hard pass if rounding or min_beat_sec pushed sum slightly over max_total_sec
+    excess = sum(b.end_sec - b.start_sec for b in trimmed) - max_total_sec
+    if excess > 0:
+        for i in range(len(trimmed) - 1, -1, -1):
+            if excess <= 0:
+                break
+            b = trimmed[i]
+            dur = b.end_sec - b.start_sec
+            reducible = max(0.0, dur - 1.5)
+            cut_amt = min(reducible, excess)
+            if cut_amt > 0:
+                if i == len(trimmed) - 1:
+                    trimmed[i] = b.model_copy(update={"start_sec": round(b.start_sec + cut_amt, 2)})
+                else:
+                    trimmed[i] = b.model_copy(update={"end_sec": round(b.end_sec - cut_amt, 2)})
+                excess -= cut_amt
+    return trimmed
+
+
 def compute_overall_score(cut: StoryCutPlan) -> float:
     weighted = (
         0.30 * cut.story_score
@@ -805,8 +850,12 @@ def compute_overall_score(cut: StoryCutPlan) -> float:
     return round(weighted, 2)
 
 
-def rank_and_select_top_cuts(cuts: List[StoryCutPlan], top_k: int = 10) -> List[StoryCutPlan]:
-    """Always keep the compulsory full_summary cut at Rank #1, then fill remaining slots with top subplots."""
+def rank_and_select_top_cuts(
+    cuts: List[StoryCutPlan],
+    top_k: int = 10,
+    min_score: float = 6.5,
+) -> List[StoryCutPlan]:
+    """Always keep the compulsory full_summary cut at Rank #1, then keep only genuinely good subplots."""
     scored: List[StoryCutPlan] = []
     for c in cuts:
         if not c.beats:
@@ -826,16 +875,26 @@ def rank_and_select_top_cuts(cuts: List[StoryCutPlan], top_k: int = 10) -> List[
         extra_summaries = [
             c.model_copy(update={"cut_type": "subplot"}) for c in summaries[1:]
         ]
-        remaining = extra_summaries + subplots
-        remaining.sort(key=lambda c: (c.overall_score, c.hook_score, c.twist_score), reverse=True)
+        pool = extra_summaries + subplots
+        pool.sort(key=lambda c: (c.overall_score, c.hook_score, c.twist_score), reverse=True)
     else:
         # Fallback: promote the longest complete story cut so a full summary is still compulsory
         promoted = max(scored, key=lambda c: (c.target_duration_sec, c.coherence_score, c.overall_score))
         primary = promoted.model_copy(update={"cut_type": "full_summary"})
-        remaining = [c for c in subplots if c is not promoted]
+        pool = [c for c in subplots if c is not promoted]
 
-    ordered = [primary] + remaining
-    return ordered[:top_k] if top_k > 0 else ordered
+    # Only pick additional clips that genuinely clear the quality bar
+    good_subplots = [
+        c for c in pool
+        if c.overall_score >= min_score and c.coherence_score >= 5.5
+    ]
+    print(
+        f"[ai] Quality filter: kept {len(good_subplots)}/{len(pool)} additional clip(s) "
+        f"(min_score >= {min_score:.1f}, coherence >= 5.5)"
+    )
+
+    max_extras = (top_k - 1) if top_k > 0 else len(good_subplots)
+    return [primary] + good_subplots[:max(0, max_extras)]
 
 
 def plan_story_cuts(
@@ -847,6 +906,7 @@ def plan_story_cuts(
     min_duration: int,
     max_duration: int,
     model_name: str,
+    min_score: float = 6.5,
 ) -> EpisodeStoryPlan:
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
@@ -895,10 +955,12 @@ def plan_story_cuts(
 
     plan = EpisodeStoryPlan.model_validate_json(response.text)
     cleaned_cuts: List[StoryCutPlan] = []
+    hard_cap_sec = float(min(max_duration, 98)) if max_duration > 0 else 98.0
     for cut in plan.cuts:
         beats = sanitize_beats(cut.beats, duration_sec)
         if not beats:
             continue
+        beats = enforce_max_duration(beats, max_total_sec=hard_cap_sec)
         cleaned_cuts.append(
             cut.model_copy(
                 update={
@@ -908,7 +970,7 @@ def plan_story_cuts(
             )
         )
 
-    plan.cuts = rank_and_select_top_cuts(cleaned_cuts, top_k=top_k)
+    plan.cuts = rank_and_select_top_cuts(cleaned_cuts, top_k=top_k, min_score=min_score)
     if plan.cuts:
         fs = plan.cuts[0]
         print(
@@ -1488,6 +1550,7 @@ def render_story_cut(
                 "-map", "[vout]", "-map", "[aout]",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "19",
                 "-c:a", "aac", "-b:a", "192k",
+                "-t", "98.5",
                 "-movflags", "+faststart", str(output_path),
             ]
         else:
@@ -1501,6 +1564,7 @@ def render_story_cut(
                 "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "19",
                 "-c:a", "aac", "-b:a", "192k",
+                "-t", "98.5",
                 "-movflags", "+faststart", str(output_path),
             ]
 
@@ -1541,7 +1605,8 @@ def parse_args() -> argparse.Namespace:
         help="Keep & render only the top K highest-rated cuts (default: 10).",
     )
     parser.add_argument("--min-duration", type=int, default=0, help="0 = no minimum limit.")
-    parser.add_argument("--max-duration", type=int, default=0, help="0 = no maximum limit.")
+    parser.add_argument("--max-duration", type=int, default=98, help="Hard max duration in seconds (default: 98, strictly under 99s).")
+    parser.add_argument("--min-score", type=float, default=6.5, help="Minimum overall score (1-10) required for extra clips (default: 6.5).")
 
     parser.add_argument("--aspect", choices=["1:1", "9:16", "16:9"], default="9:16")
     parser.add_argument("--framing", choices=["blur_square", "focus", "blur", "crop"], default="blur_square")
@@ -1615,6 +1680,7 @@ def main() -> None:
             min_duration=args.min_duration,
             max_duration=args.max_duration,
             model_name=args.model,
+            min_score=args.min_score,
         )
 
         plan_file = args.output_dir / f"{ep_path.stem}.story_plan.json"
