@@ -715,49 +715,59 @@ def build_twilight_zone_prompt(
     max_duration: int,
 ) -> str:
     if min_duration > 0 and max_duration > 0:
-        length_rule = f"Keep total runtime roughly between {min_duration} and {max_duration} seconds, never cutting off the ending."
+        length_rule = f"For subplot cuts, keep runtime roughly between {min_duration} and {max_duration} seconds, never cutting off the ending."
     else:
         length_rule = (
-            "There is NO strict time limit. Make each clip as long as it naturally needs "
-            "(whether 60s, 120s, 180s, or longer) so the entire story makes 100% sense from start to finish."
+            "There is NO strict time limit for ANY cut — and especially NO limit on the `full_summary` recap. "
+            "Let the `full_summary` run 3, 5, 8, or more minutes if needed so the ENTIRE episode from beginning to end makes 100% sense."
         )
 
+    early_end = round(duration_sec * 0.25, 1)
+    mid_start = round(duration_sec * 0.25, 1)
+    mid_end = round(duration_sec * 0.70, 1)
+    late_start = round(duration_sec * 0.75, 1)
+
     return f"""You are a master film & suspense story editor.
-Inspect this full episode transcript and produce:
-- **1 COMPULSORY FULL-VIDEO SUMMARY CUT (`cut_type: "full_summary"`)**: This is mandatory. Build one cohesive, chronological, self-contained cut that tells the COMPLETE story of the entire episode from setup -> escalation -> climax -> twist/resolution using the episode's own original audio and visuals (NO TTS, NO voiceover). Take as long as needed so a brand-new viewer understands the whole episode completely.
-- **PLUS up to {max(0, num_candidates - 1)} ADDITIONAL RELATED PLOT CUTS (`cut_type: "subplot"`)**: If you find other strong, distinct, self-contained plots, subplots, key confrontations, or twist arcs inside this episode, create separate cuts for them too. Only include strong, coherent plots — never force weak filler cuts.
-- Also write a clear, complete `episode_summary` summarizing the entire episode in plain English.
+Inspect this ENTIRE episode transcript (from 0.0s to {duration_sec:.1f}s) and produce:
+
+1. **EXACTLY 1 COMPULSORY FULL-EPISODE RECAP (`cut_type: "full_summary"`)**:
+   - This is the MOST important video and MUST cover the **WHOLE episode from start to finish** — NOT just one single scene or inside story!
+   - You MUST stitch **5 to 12 chronological beats** spanning the FULL timeline of the episode:
+     * **Act 1 / Beginning (`0.0s` to `{early_end}s`):** Introduce the main character(s), setting, and central premise/problem.
+     * **Act 2 / Escalation (`{mid_start}s` to `{mid_end}s`):** Include all key turning points and rising tension so the plot progression makes total sense.
+     * **Act 3 / Climax & Final Twist/Ending (`{late_start}s` to `{duration_sec:.1f}s`):** Include the full climax, reveal, and closing resolution/reaction — do NOT stop halfway through the episode.
+   - Use ONLY original episode dialogue and visuals (NO TTS, NO voiceover). There is **NO time limit** on `full_summary`; include as much footage as needed so someone who has NEVER watched the episode understands the entire story from opening to final twist.
+
+2. **PLUS up to {max(0, num_candidates - 1)} ATTENTION-GRABBING STANDALONE SCENES / RELATED PLOTS (`cut_type: "subplot"`)**:
+   - Pick the most gripping, suspenseful, funny, eerie, shocking, or emotionally intense standalone scenes and subplots inside the episode that catch a viewer's attention immediately.
+   - Each subplot cut must still make complete sense on its own with a clear start, escalation, and payoff (prefer 1 to 4 unbroken chronological beats so conversations flow naturally).
+   - Never force weak filler cuts — only include scenes that genuinely grab attention.
+
+3. Also write a clear, complete `episode_summary` summarizing the entire episode in plain English.
 
 Episode: {episode_name}
 Total duration: {duration_sec:.1f} seconds
 
-CRITICAL COHERENCE & STORYTELLING RULES:
-1. **MAKE COMPLETE SENSE TO A NEW VIEWER.** Someone who has NEVER seen this episode must immediately understand who the characters are, what the problem is, why the tension rises, and why the ending hits hard.
-2. **STRICT CHRONOLOGICAL ORDER ONLY.** Every beat's timestamps MUST move forward in time. Do NOT jump backwards, do NOT pull random flash-forward lines out of order, and do NOT stitch unrelated snippets from distant scenes together.
-3. **FULL STORY ARC REQUIRED:** Every cut MUST contain all four stages:
-   - `setup`: Clear opening context that introduces the premise and stakes.
-   - `escalation`: Continuous dialogue/events showing the tension or mystery building naturally.
-   - `climax`: The peak confrontation, panic, or turning point.
-   - `twist` or `resolution`: The full payoff/ending reaction — never cut off a sentence or reveal early.
-4. **PREFER CONTINUOUS UNBROKEN SCENES (1 to 3 longer beats)** over choppy micro-clips. Leave natural pauses and complete exchanges intact so conversations flow like a real movie scene instead of confusing jump cuts.
-5. **LENGTH:** {length_rule}
-6. Align each beat cleanly with natural speech boundaries (start ~0.4s before the first line, end ~0.8s after the final line/reaction).
-7. Every beat MUST satisfy: `0 <= start_sec < end_sec <= {duration_sec:.1f}`.
-8. Always return EXACTLY ONE `cut_type: "full_summary"` cut covering the whole episode arc, plus genuinely distinct `cut_type: "subplot"` cuts for any other strong related plots in the video.
-9. Make `hook_banner` ultra-punchy (2-5 words, ALL CAPS vibe) that sets up the premise without spoiling the twist.
+CRITICAL RULES:
+1. **WHOLE STORY FOR `full_summary`:** Your `full_summary` beats MUST start in the first quarter (`<= {early_end}s`), hit key middle developments, and finish in the final quarter (`>= {late_start}s`). Never turn `full_summary` into a single mid-episode clip.
+2. **STRICT CHRONOLOGICAL ORDER ONLY.** Every beat's timestamps MUST move forward in time (`start_sec < end_sec`). Do NOT jump backwards or scramble scenes out of order.
+3. **ZERO CONFUSION:** Someone who has never seen this episode must clearly understand who is talking, what is happening, and why the ending lands.
+4. **LENGTH:** {length_rule}
+5. Align each beat cleanly with natural speech boundaries (start ~0.4s before the first line, end ~0.8s after the final line/reaction).
+6. Every beat MUST satisfy: `0 <= start_sec < end_sec <= {duration_sec:.1f}`.
+7. Make `hook_banner` ultra-punchy (2-5 words, ALL CAPS vibe) that sets up the intrigue without spoiling the twist.
 
 HONEST RATING RULES (score critically from 1 to 10):
 - `story_score`: How complete and satisfying is the setup -> escalation -> climax -> payoff arc?
 - `coherence_score`: Would a first-time viewer follow 100% of what is happening without confusion?
 - `twist_score`: How strong is the climax, reveal, irony, or emotional landing?
-- `hook_score`: How intriguing is the opening setup?
+- `hook_score`: How quickly does the opening grab viewer attention?
 - `pacing_score`: How smoothly does the scene play without dead stretches or abrupt cuts?
-- `rating_reason`: One concise sentence explaining why this cut works as a complete story.
+- `rating_reason`: One concise sentence explaining why this cut works.
 
 TRANSCRIPT:
 {transcript_text}
 """
-
 
 def sanitize_beats(beats: List[ClipBeat], max_duration_sec: float, merge_gap_sec: float = 2.0) -> List[ClipBeat]:
     cleaned: List[ClipBeat] = []
@@ -856,15 +866,32 @@ def plan_story_cuts(
     )
 
     print(f"[ai] Generating up to {num_candidates} candidate cuts and ranking Top {top_k} via {model_name}...")
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=EpisodeStoryPlan,
-            temperature=0.7,
-        ),
-    )
+    import time
+    response = None
+    last_exc = None
+    for attempt in range(1, 5):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=EpisodeStoryPlan,
+                    temperature=0.7,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc)
+            if any(code in msg for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")) and attempt < 4:
+                wait_s = 15 * attempt
+                print(f"[ai] Transient API error (attempt {attempt}/4): {msg[:120]}. Retrying in {wait_s}s...")
+                time.sleep(wait_s)
+                continue
+            raise
+    if response is None:
+        raise last_exc
 
     plan = EpisodeStoryPlan.model_validate_json(response.text)
     cleaned_cuts: List[StoryCutPlan] = []
@@ -882,6 +909,12 @@ def plan_story_cuts(
         )
 
     plan.cuts = rank_and_select_top_cuts(cleaned_cuts, top_k=top_k)
+    if plan.cuts:
+        fs = plan.cuts[0]
+        print(
+            f"[ai] Rank #01 FULL SUMMARY spans {fs.beats[0].start_sec:.1f}s -> {fs.beats[-1].end_sec:.1f}s "
+            f"of {duration_sec:.1f}s ({len(fs.beats)} beats, total clip {fs.target_duration_sec:.1f}s)"
+        )
     return plan
 
 
@@ -1196,15 +1229,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ---------------------------------------------------------------------------
 
 def render_synth_drone(drone_path: Path, duration_sec: float, verbose: bool = False) -> None:
-    dur = max(5.0, duration_sec + 2.0)
+    """Synthesize a mysterious suspense ambient music bed audible on phone speakers."""
+    dur = max(6.0, duration_sec + 3.0)
     filter_expr = (
-        f"sine=frequency=55:duration={dur}[a];"
-        f"sine=frequency=58.27:duration={dur}[b];"
-        f"anoisesrc=color=pink:amplitude=0.04:duration={dur},lowpass=f=220[n];"
-        f"[a][b]amix=inputs=2:weights='0.6 0.6',volume=0.22[d];"
-        f"[d][n]amix=inputs=2:weights='0.7 0.3',"
-        f"aecho=0.8:0.88:600:0.4,"
-        f"afade=t=in:st=0:d=1.5,afade=t=out:st={max(0.5, dur - 2.5):.2f}:d=2.5[out]"
+        # Low ominous bass foundation (D2 + slightly detuned D2 for analog warmth)
+        f"sine=frequency=73.42:duration={dur}[b1];"
+        f"sine=frequency=74.15:duration={dur}[b2];"
+        # Audible mid-range dark D-minor / tritone suspense chord (phone-speaker friendly)
+        f"sine=frequency=146.83:duration={dur}[m1];"
+        f"sine=frequency=220.00:duration={dur},tremolo=f=0.35:d=0.45[m2];"
+        f"sine=frequency=233.08:duration={dur},tremolo=f=0.22:d=0.55[m3];"
+        f"sine=frequency=349.23:duration={dur},tremolo=f=0.18:d=0.60[m4];"
+        f"sine=frequency=415.30:duration={dur},tremolo=f=0.13:d=0.65[m5];"
+        # Soft eerie wind/tape atmosphere in audible midrange
+        f"anoisesrc=color=pink:amplitude=0.06:duration={dur},bandpass=f=480:w=360[air];"
+        f"[b1][b2][m1][m2][m3][m4][m5][air]amix=inputs=8:normalize=0:weights='0.35 0.30 0.28 0.22 0.16 0.14 0.10 0.18',"
+        f"lowpass=f=1600,"
+        f"aecho=0.8:0.86:420|840:0.35|0.25,"
+        f"loudnorm=I=-16:TP=-2.0:LRA=9,"
+        f"afade=t=in:st=0:d=1.2,afade=t=out:st={max(0.5, dur - 2.2):.2f}:d=2.2[out]"
     )
     run_ffmpeg(
         [
@@ -1230,7 +1273,7 @@ def render_story_cut(
     aspect: str = "9:16",
     framing: str = "blur_square",
     music_path: Optional[Path] = None,
-    music_volume: float = 0.24,
+    music_volume: float = 0.30,
     synth_drone: bool = False,
     enhance_bw: bool = True,
     vignette: bool = True,
@@ -1429,13 +1472,13 @@ def render_story_cut(
             filter_complex = (
                 f"[0:v]subtitles='{ass_escaped}',"
                 f"fade=t=in:st=0:d=0.3,fade=t=out:st={max(0.5, total_dur - 0.8):.2f}:d=0.8[vout];"
-                f"[0:a]loudnorm=I=-16:TP=-1.5:LRA=11[dlg];"
+                f"[0:a]loudnorm=I=-15:TP=-1.5:LRA=10[dlg];"
                 f"[1:a]aloop=loop=-1:size=2e+09,atrim=0:{total_dur:.3f},"
                 f"volume={music_volume:.2f},"
                 f"afade=t=in:st=0:d=1.0,afade=t=out:st={max(0.5, total_dur - 1.5):.2f}:d=1.5[bg];"
                 f"[dlg]asplit=2[dlg_sc][dlg_mix];"
-                f"[bg][dlg_sc]sidechaincompress=threshold=0.04:ratio=6:attack=40:release=420[bg_ducked];"
-                f"[dlg_mix][bg_ducked]amix=inputs=2:duration=first:dropout_transition=2,"
+                f"[bg][dlg_sc]sidechaincompress=threshold=0.05:ratio=3.5:attack=60:release=500[bg_ducked];"
+                f"[dlg_mix][bg_ducked]amix=inputs=2:duration=first:normalize=0:dropout_transition=2,"
                 f"alimiter=limit=0.95[aout]"
             )
             cmd = [
@@ -1509,8 +1552,9 @@ def parse_args() -> argparse.Namespace:
     music_grp.add_argument("--music", type=Path)
     music_grp.add_argument("--music-dir", type=Path)
 
-    parser.add_argument("--music-volume", type=float, default=0.24)
-    parser.add_argument("--synth-drone", action="store_true")
+    parser.add_argument("--music-volume", type=float, default=0.30)
+    parser.add_argument("--synth-drone", action="store_true", default=True)
+    parser.add_argument("--no-music", action="store_true", help="Disable background music completely.")
     parser.add_argument("--whisper-model", default=DEFAULT_WHISPER)
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--plan-only", action="store_true")
@@ -1608,9 +1652,9 @@ def main() -> None:
                 output_path=out_path,
                 aspect=args.aspect,
                 framing=args.framing,
-                music_path=music_track,
+                music_path=None if args.no_music else music_track,
                 music_volume=args.music_volume,
-                synth_drone=args.synth_drone,
+                synth_drone=(not args.no_music and args.synth_drone),
                 enhance_bw=not args.no_bw,
                 vignette=not args.no_vignette,
                 verbose=args.verbose,
