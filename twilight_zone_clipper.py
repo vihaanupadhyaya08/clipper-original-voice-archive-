@@ -714,13 +714,13 @@ def build_twilight_zone_prompt(
     min_duration: int,
     max_duration: int,
 ) -> str:
-    cap_sec = max_duration if max_duration > 0 else 98
+    cap_sec = max_duration if max_duration > 0 else 58
     if min_duration > 0:
-        length_rule = f"EVERY cut (including `full_summary`) MUST be between {min_duration} and {cap_sec} seconds total (STRICTLY under 99 seconds), never cutting off the ending."
+        length_rule = f"EVERY cut (including `full_summary`) MUST be between {min_duration} and {cap_sec} seconds total (STRICTLY under 59 seconds), never cutting off the ending."
     else:
         length_rule = (
-            f"EVERY cut (including `full_summary` recap AND every `subplot`) MUST be STRICTLY under 99 seconds total "
-            f"(target 75 to {cap_sec} seconds for `full_summary`, and 35 to {cap_sec} seconds for subplots). "
+            f"EVERY cut (including `full_summary` recap AND every `subplot`) MUST be STRICTLY under 59 seconds total "
+            f"(target 42 to {cap_sec} seconds for `full_summary`, and 25 to {cap_sec} seconds for subplots). "
             f"Sum of `(end_sec - start_sec)` across all beats MUST NOT exceed {cap_sec} seconds."
         )
 
@@ -734,11 +734,11 @@ Inspect this ENTIRE episode transcript (from 0.0s to {duration_sec:.1f}s) and pr
 
 1. **EXACTLY 1 COMPULSORY FULL-EPISODE RECAP (`cut_type: "full_summary"`)**:
    - This is the MOST important video and MUST cover the **WHOLE episode from start to finish** — NOT just one single scene or inside story!
-   - You MUST stitch **4 to 8 tight chronological beats** spanning the FULL timeline of the episode (total runtime strictly under 99 seconds):
+   - You MUST stitch **4 to 8 tight chronological beats** spanning the FULL timeline of the episode (total runtime strictly under 59 seconds):
      * **Act 1 / Beginning (`0.0s` to `{early_end}s`):** Introduce the main character(s), setting, and central premise/problem.
      * **Act 2 / Escalation (`{mid_start}s` to `{mid_end}s`):** Include all key turning points and rising tension so the plot progression makes total sense.
      * **Act 3 / Climax & Final Twist/Ending (`{late_start}s` to `{duration_sec:.1f}s`):** Include the full climax, reveal, and closing resolution/reaction — do NOT stop halfway through the episode.
-   - Use ONLY original episode dialogue and visuals (NO TTS, NO voiceover). Keep `full_summary` **STRICTLY under 99 seconds** (aim for 75–96s total across tight, high-impact chronological beats covering the opening, middle turning points, and final twist/ending).
+   - Use ONLY original episode dialogue and visuals (NO TTS, NO voiceover). Keep `full_summary` **STRICTLY under 59 seconds** (aim for 42–57s total across tight, high-impact chronological beats covering the opening, middle turning points, and final twist/ending).
 
 2. **PLUS up to {max(0, num_candidates - 1)} ATTENTION-GRABBING STANDALONE SCENES / RELATED PLOTS (`cut_type: "subplot"`)**:
    - Pick the most gripping, suspenseful, funny, eerie, shocking, or emotionally intense standalone scenes and subplots inside the episode that catch a viewer's attention immediately.
@@ -797,7 +797,7 @@ def sanitize_beats(beats: List[ClipBeat], max_duration_sec: float, merge_gap_sec
     return merged
 
 
-def enforce_max_duration(beats: List[ClipBeat], max_total_sec: float = 98.0) -> List[ClipBeat]:
+def enforce_max_duration(beats: List[ClipBeat], max_total_sec: float = 58.0) -> List[ClipBeat]:
     """Proportionally trim beats so the stitched clip is strictly under max_total_sec."""
     if max_total_sec <= 0 or not beats:
         return beats
@@ -955,7 +955,7 @@ def plan_story_cuts(
 
     plan = EpisodeStoryPlan.model_validate_json(response.text)
     cleaned_cuts: List[StoryCutPlan] = []
-    hard_cap_sec = float(min(max_duration, 98)) if max_duration > 0 else 98.0
+    hard_cap_sec = float(min(max_duration, 58)) if max_duration > 0 else 58.0
     for cut in plan.cuts:
         beats = sanitize_beats(cut.beats, duration_sec)
         if not beats:
@@ -1550,7 +1550,7 @@ def render_story_cut(
                 "-map", "[vout]", "-map", "[aout]",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "19",
                 "-c:a", "aac", "-b:a", "192k",
-                "-t", "98.5",
+                "-t", "58.5",
                 "-movflags", "+faststart", str(output_path),
             ]
         else:
@@ -1564,7 +1564,7 @@ def render_story_cut(
                 "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "19",
                 "-c:a", "aac", "-b:a", "192k",
-                "-t", "98.5",
+                "-t", "58.5",
                 "-movflags", "+faststart", str(output_path),
             ]
 
@@ -1605,7 +1605,7 @@ def parse_args() -> argparse.Namespace:
         help="Keep & render only the top K highest-rated cuts (default: 10).",
     )
     parser.add_argument("--min-duration", type=int, default=0, help="0 = no minimum limit.")
-    parser.add_argument("--max-duration", type=int, default=98, help="Hard max duration in seconds (default: 98, strictly under 99s).")
+    parser.add_argument("--max-duration", type=int, default=58, help="Hard max duration in seconds (default: 58, strictly under 59s).")
     parser.add_argument("--min-score", type=float, default=6.5, help="Minimum overall score (1-10) required for extra clips (default: 6.5).")
 
     parser.add_argument("--aspect", choices=["1:1", "9:16", "16:9"], default="9:16")
