@@ -10,4 +10,18 @@
 # (even inside multi-video items) and records progress in state/processed.json.
 # Only add public-domain or authorized videos you have permission to use.
 
-https://archivewatch.org/list/#ndIxCsJAEIXhq8jUGdiZMWpSeQ-xsFiShSURsyAo3l0svMBfP_7qfW9ZZJT2LLVMc9u91iVLJ0XGi7Q563_Q36A29INumkyzpqTro0xluVW9l7q282Y5mXSoc9gF7Paw62F3gN0RdifYDayzBDvoxaAXg14MejHoxaAXg14MejHoxaEXh14cenHoxaEXh14cenHoxaEXh14CegnoJaCXgF4Cegn4e_Ry_XwB
+
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e01
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e02
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e03
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e04
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e05
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e06
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e07
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e08
+https://archivewatch.org/item/the-twilight-zone-1959-s-01-e-00-original-pilot%40s1e09
+
+
+
+
+
