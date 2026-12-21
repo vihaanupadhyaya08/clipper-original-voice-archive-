@@ -289,6 +289,30 @@ def _resolve_archivewatch_id(url: str) -> Optional[str]:
     return None
 
 
+def _lookup_archive_id_on_archivewatch(slug: str) -> Optional[str]:
+    """Fetch archivewatch.org/item/<slug>/ or /series/<slug>/ and extract an archive.org item ID."""
+    clean = urllib.parse.quote(slug.strip("/"))
+    if not clean:
+        return None
+    for path_kind in ("item", "series", "film", "show"):
+        page_url = f"https://archivewatch.org/{path_kind}/{clean}/"
+        try:
+            req = urllib.request.Request(
+                page_url,
+                headers={"User-Agent": "TwilightZoneClipper/1.0 (+https://github.com)"},
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+            m = re.search(r"archive\.org/(?:details|download|embed)/([^\s\"'/?&#]+)", html)
+            if m:
+                found = urllib.parse.unquote(m.group(1))
+                print(f"[queue]   -> Resolved '{slug}' via {page_url} to archive.org id '{found}'")
+                return found
+        except Exception:
+            continue
+    return None
+
+
 def parse_archive_entry(line: str) -> Tuple[str, Optional[str]]:
     raw = line.strip()
     m_embed = re.match(r"^\[archiveorg\s+([^\s\]]+)", raw, flags=re.IGNORECASE)
@@ -425,6 +449,16 @@ def fetch_next_from_links_file(
         except Exception as exc:
             print(f"[queue] Skipping '{identifier}' (metadata error: {exc})")
             continue
+
+        if not videos:
+            fallback_id = _lookup_archive_id_on_archivewatch(identifier)
+            if fallback_id and fallback_id != identifier:
+                identifier = fallback_id
+                try:
+                    item_title, videos = _list_archive_videos(identifier, max_file_mb=max_file_mb)
+                except Exception as exc:
+                    print(f"[queue] Skipping resolved '{identifier}' (metadata error: {exc})")
+                    continue
 
         already_done = 0
         for fname, size_bytes in videos:
