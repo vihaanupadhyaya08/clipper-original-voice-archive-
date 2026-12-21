@@ -485,6 +485,74 @@ def fetch_next_from_links_file(
     )
 
 
+def prune_completed_links(links_file: Path, state_file: Path, max_file_mb: int = 2000) -> int:
+    """Remove link lines from archive_links.txt whose videos are all recorded in state_file."""
+    if not links_file.exists():
+        return 0
+    processed = set(load_processed_ids(state_file))
+    lines = links_file.read_text(encoding="utf-8").splitlines()
+    kept_lines: List[str] = []
+    removed = 0
+
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            kept_lines.append(raw)
+            continue
+
+        # Handle archivewatch.org/list/#... playlists: remove only if all decoded items are done
+        if "archivewatch.org" in stripped.lower() and "/list/" in stripped.lower() and "#" in stripped:
+            decoded_ids = _decode_archivewatch_list(stripped)
+            if not decoded_ids:
+                kept_lines.append(raw)
+                continue
+            all_done = True
+            for did in decoded_ids:
+                try:
+                    _, vids = _list_archive_videos(did, max_file_mb=max_file_mb)
+                except Exception:
+                    all_done = False
+                    break
+                if not vids or any(f"{did}::{fn}" not in processed for fn, _ in vids):
+                    all_done = False
+                    break
+            if all_done:
+                removed += 1
+                print(f"[queue] Removed completed playlist line from {links_file}")
+                continue
+            kept_lines.append(raw)
+            continue
+
+        identifier, requested_file = parse_archive_entry(stripped)
+        if not identifier:
+            kept_lines.append(raw)
+            continue
+
+        if requested_file:
+            if f"{identifier}::{requested_file}" in processed:
+                removed += 1
+                print(f"[queue] Removed completed link from {links_file}: {stripped}")
+                continue
+            kept_lines.append(raw)
+            continue
+
+        try:
+            _, videos = _list_archive_videos(identifier, max_file_mb=max_file_mb)
+        except Exception:
+            kept_lines.append(raw)
+            continue
+
+        if videos and all(f"{identifier}::{fname}" in processed for fname, _ in videos):
+            removed += 1
+            print(f"[queue] Removed completed link from {links_file}: {stripped}")
+            continue
+        kept_lines.append(raw)
+
+    if removed > 0:
+        links_file.write_text("\n".join(kept_lines).rstrip() + "\n", encoding="utf-8")
+    return removed
+
+
 def fetch_next_archive_org_episode(
     query: str,
     download_dir: Path,
@@ -1565,6 +1633,8 @@ def main() -> None:
         if state_key:
             save_processed_id(args.state_file, state_key)
             print(f"[state] Marked '{state_key}' as processed in {args.state_file}")
+            if args.links_file:
+                prune_completed_links(args.links_file, args.state_file)
 
 
 if __name__ == "__main__":
