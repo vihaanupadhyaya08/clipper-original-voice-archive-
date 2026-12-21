@@ -343,7 +343,7 @@ def parse_archive_entry(line: str) -> Tuple[str, Optional[str]]:
     return ident, fname
 
 
-def _list_archive_videos(identifier: str, max_file_mb: int = 2000) -> Tuple[str, List[Tuple[str, int]]]:
+def _list_archive_videos(identifier: str, max_file_mb: int = 5000) -> Tuple[str, List[Tuple[str, int]]]:
     meta_url = f"https://archive.org/metadata/{urllib.parse.quote(identifier)}"
     meta = _http_get_json(meta_url)
     md = meta.get("metadata") or {}
@@ -395,7 +395,7 @@ def fetch_next_from_links_file(
     links_file: Path,
     download_dir: Path,
     state_file: Path,
-    max_file_mb: int = 2000,
+    max_file_mb: int = 5000,
 ) -> Tuple[Path, str, str]:
     if not links_file.exists():
         raise FileNotFoundError(f"Links file not found: {links_file}")
@@ -485,7 +485,7 @@ def fetch_next_from_links_file(
     )
 
 
-def prune_completed_links(links_file: Path, state_file: Path, max_file_mb: int = 2000) -> int:
+def prune_completed_links(links_file: Path, state_file: Path, max_file_mb: int = 5000) -> int:
     """Remove link lines from archive_links.txt whose videos are all recorded in state_file."""
     if not links_file.exists():
         return 0
